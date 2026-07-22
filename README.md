@@ -22,6 +22,15 @@ cargo build --release
 
 `MCREPL_ARTIFACTS` is a Windows path list (`;`-separated); its order is execution order. The icon is optional. `rc.exe` or `windres.exe` embeds version/product metadata and the chosen icon when available.
 
+For example, to bundle three modules from the project root in an explicit order:
+
+```powershell
+$env:MCREPL_ARTIFACTS = 'First.mcrepl;Second.mcrepl;Third.mcrepl'
+cargo build --release
+```
+
+Unset the override to return to automatic discovery: `Remove-Item Env:MCREPL_ARTIFACTS`.
+
 The embedded JAR and artifacts are ignored by git. They are compiled directly into the EXE and are not runtime sidecars.
 
 ## Runtime behavior

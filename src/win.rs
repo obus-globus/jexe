@@ -24,16 +24,30 @@ use windows_sys::Win32::{
     Foundation::*,
     Security::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
-    UI::WindowsAndMessaging::*,
+    UI::{Controls::*, WindowsAndMessaging::*},
 };
 
 const PRODUCT: &str = env!("MCREPL_PRODUCT_NAME");
 const TIMER_DISCOVER: usize = 1;
 const WM_WORK_DONE: u32 = WM_APP + 1;
+const WM_PROGRESS: u32 = WM_APP + 2;
 const IDC_LIST: i32 = 101;
 const IDC_RUN: i32 = 102;
 const IDC_DETAILS: i32 = 103;
+const IDC_PROGRESS: i32 = 105;
 const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
+const CLIENT_WIDTH: i32 = 430;
+const COMPACT_HEIGHT: i32 = 68;
+const PICKER_HEIGHT: i32 = 202;
+const DETAILS_HEIGHT: i32 = 140;
+const PBM_SETPOS_: u32 = WM_USER + 2;
+const PBM_SETRANGE32_: u32 = WM_USER + 6;
+
+struct Progress {
+    text: String,
+    position: u32,
+    total: u32,
+}
 
 #[derive(Clone, Debug)]
 struct Candidate {
@@ -47,12 +61,19 @@ struct App {
     candidates: Vec<Candidate>,
     running: bool,
     diagnostics: String,
+    picker: bool,
+    details: bool,
 }
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 
 pub fn run() {
     APP.set(Mutex::new(App::default())).ok();
     unsafe {
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_PROGRESS_CLASS,
+        };
+        InitCommonControlsEx(&controls);
         let instance = GetModuleHandleW(null());
         let class = wide("McReplLauncherWindow");
         let wc = WNDCLASSW {
@@ -72,8 +93,8 @@ pub fn run() {
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            520,
-            360,
+            430,
+            106,
             null_mut(),
             null_mut(),
             instance,
@@ -95,17 +116,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_CREATE => {
             let font = GetStockObject(DEFAULT_GUI_FONT);
+            let face = wide("Segoe UI");
+            let heading_font =
+                CreateFontW(-18, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
             control(
                 hwnd,
                 "STATIC",
                 "Waiting for Minecraft…",
                 WS_CHILD | WS_VISIBLE,
                 18,
-                16,
-                470,
-                24,
+                12,
+                360,
+                20,
                 100,
-                font,
+                heading_font,
             );
             control(
                 hwnd,
@@ -113,9 +137,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 "",
                 WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
                 18,
-                48,
-                470,
-                120,
+                65,
+                398,
+                96,
                 IDC_LIST,
                 font,
             );
@@ -124,22 +148,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 "BUTTON",
                 "Run",
                 WS_CHILD | BS_DEFPUSHBUTTON as u32,
-                398,
-                178,
-                90,
-                30,
+                332,
+                170,
+                84,
+                26,
                 IDC_RUN,
                 font,
             );
             control(
                 hwnd,
                 "BUTTON",
-                "Diagnostics",
-                WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX as u32 | BS_PUSHLIKE as u32,
-                18,
-                178,
-                110,
-                30,
+                "",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32 | BS_FLAT as u32,
+                390,
+                9,
+                26,
+                24,
                 IDC_DETAILS,
                 font,
             );
@@ -153,13 +177,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     | ES_READONLY as u32
                     | ES_AUTOVSCROLL as u32
                     | WS_VSCROLL,
-                18,
-                218,
-                470,
-                94,
+                14,
+                76,
+                402,
+                124,
                 104,
                 font,
             );
+            let progress_class = wide("msctls_progress32");
+            let progress = CreateWindowExW(
+                0,
+                progress_class.as_ptr(),
+                null(),
+                WS_CHILD | WS_VISIBLE,
+                14,
+                42,
+                402,
+                10,
+                hwnd,
+                IDC_PROGRESS as _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+            SendMessageW(progress, PBM_SETRANGE32_, 0, 1);
+            let info = LoadIconW(null_mut(), IDI_INFORMATION);
+            SendMessageW(GetDlgItem(hwnd, IDC_DETAILS), 0x00F7, 1, info as _);
+            resize_window(hwnd);
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             discover_and_update(hwnd);
             0
@@ -174,13 +217,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 start_selected(hwnd);
             }
             if id == IDC_DETAILS {
-                let shown = IsWindowVisible(GetDlgItem(hwnd, 104)) != 0;
-                if !shown {
-                    let diagnostics = APP.get().unwrap().lock().unwrap().diagnostics.clone();
+                let mut app = APP.get().unwrap().lock().unwrap();
+                app.details = !app.details;
+                if app.details {
+                    let diagnostics = app.diagnostics.clone();
                     set_text(GetDlgItem(hwnd, 104), &diagnostics);
                 }
-                ShowWindow(GetDlgItem(hwnd, 104), if shown { SW_HIDE } else { SW_SHOW });
+                let shown = app.details;
+                drop(app);
+                ShowWindow(GetDlgItem(hwnd, 104), if shown { SW_SHOW } else { SW_HIDE });
+                resize_window(hwnd);
             }
+            0
+        }
+        WM_PROGRESS => {
+            let progress = Box::from_raw(lp as *mut Progress);
+            set_text(GetDlgItem(hwnd, 100), &progress.text);
+            let bar = GetDlgItem(hwnd, IDC_PROGRESS);
+            SendMessageW(bar, PBM_SETRANGE32_, 0, progress.total as _);
+            SendMessageW(bar, PBM_SETPOS_, progress.position as _, 0);
             0
         }
         WM_WORK_DONE => {
@@ -193,6 +248,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             APP.get().unwrap().lock().unwrap().diagnostics = detail.clone();
             append_diag(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
+            let bar = GetDlgItem(hwnd, IDC_PROGRESS);
+            SendMessageW(bar, PBM_SETPOS_, ARTIFACTS.len() + 2, 0);
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             0
         }
@@ -248,6 +305,45 @@ unsafe fn append_diag(hwnd: HWND, text: &str) {
     set_text(edit, text);
 }
 
+unsafe fn resize_window(hwnd: HWND) {
+    let app = APP.get().unwrap().lock().unwrap();
+    let base = if app.picker {
+        PICKER_HEIGHT
+    } else {
+        COMPACT_HEIGHT
+    };
+    let client_height = base + if app.details { DETAILS_HEIGHT } else { 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: CLIENT_WIDTH,
+        bottom: client_height,
+    };
+    AdjustWindowRectEx(
+        &mut rect,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        0,
+        0,
+    );
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    MoveWindow(
+        GetDlgItem(hwnd, 104),
+        14,
+        base + 8,
+        402,
+        DETAILS_HEIGHT - 16,
+        1,
+    );
+}
+
 unsafe fn discover_and_update(hwnd: HWND) {
     if APP.get().unwrap().lock().unwrap().running {
         return;
@@ -278,17 +374,23 @@ unsafe fn discover_and_update(hwnd: HWND) {
     }
     match app.candidates.len() {
         0 => {
+            app.picker = false;
             set_text(GetDlgItem(hwnd, 100), "Waiting for Minecraft…");
             ShowWindow(list, SW_HIDE);
             ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_HIDE);
+            drop(app);
+            resize_window(hwnd);
         }
         1 => {
+            app.picker = false;
             set_text(GetDlgItem(hwnd, 100), "Minecraft found. Preparing…");
             SendMessageW(list, LB_SETCURSEL, 0, 0);
             drop(app);
+            resize_window(hwnd);
             start_selected(hwnd);
         }
         n => {
+            app.picker = true;
             set_text(
                 GetDlgItem(hwnd, 100),
                 &format!("{n} Minecraft instances found. Choose one:"),
@@ -296,6 +398,8 @@ unsafe fn discover_and_update(hwnd: HWND) {
             ShowWindow(list, SW_SHOW);
             ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
             SendMessageW(list, LB_SETCURSEL, 0, 0);
+            drop(app);
+            resize_window(hwnd);
         }
     }
 }
@@ -313,10 +417,21 @@ unsafe fn start_selected(hwnd: HWND) {
     app.running = true;
     drop(app);
     KillTimer(hwnd, TIMER_DISCOVER);
-    set_text(GetDlgItem(hwnd, 100), "Running mcREPL artifact…");
     let hwnd_value = hwnd as usize;
     thread::spawn(move || {
-        let result = execute(c);
+        let report = |text: String, position: u32, total: u32| unsafe {
+            PostMessageW(
+                hwnd_value as HWND,
+                WM_PROGRESS,
+                0,
+                Box::into_raw(Box::new(Progress {
+                    text,
+                    position,
+                    total,
+                })) as _,
+            );
+        };
+        let result = execute(c, report);
         persist_last_result(&result);
         unsafe {
             PostMessageW(
@@ -342,8 +457,13 @@ fn persist_last_result(result: &Result<String, String>) {
     let _ = fs::write(dir.join("last-run.log"), text);
 }
 
-fn execute(candidate: Candidate) -> Result<String, String> {
+fn execute<F>(candidate: Candidate, mut report: F) -> Result<String, String>
+where
+    F: FnMut(String, u32, u32),
+{
     let mut diagnostics = Vec::new();
+    let total = ARTIFACTS.len() as u32 + 2;
+    report("Extracting embedded files…".into(), 0, total);
     validate_identity(&candidate)
         .map_err(|e| format!("Selected process changed or exited: {e}"))?;
     let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
@@ -353,6 +473,7 @@ fn execute(candidate: Candidate) -> Result<String, String> {
     entries.extend_from_slice(ARTIFACTS);
     let paths =
         cache::install(Path::new(&local), PRODUCT, &entries).map_err(|e| format!("Cache: {e}"))?;
+    report("Injecting mcREPL…".into(), 1, total);
     let jar = &paths[0];
     let state_dir = Path::new(&local)
         .join("mcREPL")
@@ -371,7 +492,13 @@ fn execute(candidate: Candidate) -> Result<String, String> {
         diagnostics.push(format!("attach: {output}"));
         fs::write(&state, b"attached").map_err(|e| e.to_string())?;
     }
-    for artifact in &paths[1..] {
+    report("mcREPL ready.".into(), 2, total);
+    for (index, artifact) in paths[1..].iter().enumerate() {
+        report(
+            format!("Running module {} of {}…", index + 1, ARTIFACTS.len()),
+            index as u32 + 2,
+            total,
+        );
         validate_identity(&candidate).map_err(|e| format!("Game exited: {e}"))?;
         match invoke(
             &candidate.java,
@@ -407,6 +534,11 @@ fn execute(candidate: Candidate) -> Result<String, String> {
                 diagnostics.push(format!("run {} (retry): {output}", artifact.display()));
             }
         }
+        report(
+            format!("Finished module {} of {}.", index + 1, ARTIFACTS.len()),
+            index as u32 + 3,
+            total,
+        );
     }
     Ok(format!(
         "PID {}: executed {} artifact(s).\n{}",
@@ -662,6 +794,22 @@ unsafe extern "system" {
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn GetStockObject(object: i32) -> Hgdiobj;
+    fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strike_out: u32,
+        char_set: u32,
+        output_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> Hgdiobj;
 }
 type Hgdiobj = *mut c_void;
 type Hmodule = *mut c_void;
