@@ -1,0 +1,115 @@
+use crate::{identity::hex, Embedded};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+pub fn install(root: &Path, product: &str, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
+    let combined: [u8; 32] = {
+        let mut h = Sha256::new();
+        for e in entries {
+            h.update(e.hash);
+            h.update(e.name.as_bytes());
+        }
+        h.finalize().into()
+    };
+    let dir = root
+        .join("mcREPL")
+        .join("apps")
+        .join(sanitize(product))
+        .join(hex(&combined));
+    fs::create_dir_all(&dir)?;
+    entries.iter().map(|e| repair(&dir, e)).collect()
+}
+
+fn repair(dir: &Path, entry: &Embedded) -> io::Result<PathBuf> {
+    let target = dir.join(entry.name);
+    if fs::read(&target)
+        .ok()
+        .is_some_and(|b| Sha256::digest(&b).as_slice() == entry.hash)
+    {
+        return Ok(target);
+    }
+    let temp = dir.join(format!(".{}.{}.new", entry.name, std::process::id()));
+    {
+        let mut f = fs::File::create(&temp)?;
+        f.write_all(entry.bytes)?;
+        f.sync_all()?;
+    }
+    atomic_replace(&temp, &target)?;
+    let actual: [u8; 32] = Sha256::digest(fs::read(&target)?).into();
+    if actual != entry.hash {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cache hash mismatch",
+        ));
+    }
+    Ok(target)
+}
+
+#[cfg(windows)]
+fn atomic_replace(temp: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let from: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(temp: &Path, target: &Path) -> io::Result<()> {
+    if target.exists() {
+        fs::remove_file(target)?;
+    }
+    fs::rename(temp, target)
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repairs_corrupt_cached_content() {
+        let root = std::env::temp_dir().join(format!("mcrepl-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data = b"correct";
+        let e = Embedded {
+            name: "x.jar",
+            hash: Sha256::digest(data).into(),
+            bytes: data,
+        };
+        let p = install(&root, "Test", &[e]).unwrap().remove(0);
+        fs::write(&p, b"bad").unwrap();
+        assert_eq!(
+            fs::read(install(&root, "Test", &[e]).unwrap().remove(0)).unwrap(),
+            data
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

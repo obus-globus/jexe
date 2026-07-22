@@ -1,0 +1,6 @@
+/target/
+/*.jar
+/*.mcrepl
+/.idea/
+/.vscode/
+
