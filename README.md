@@ -29,9 +29,9 @@ The embedded JAR and artifacts are ignored by git. They are compiled directly in
 - No match: shows **Waiting for Minecraft…** and polls every 1.5 seconds.
 - One likely match: selects it automatically.
 - Several matches: presents a compact native list with PID, Java path, and confidence.
-- Diagnostics are hidden until expanded. Child processes have hidden windows and captured output.
+- Diagnostics are hidden until expanded. Child processes have hidden windows and captured output; the latest result is also written to `%LOCALAPPDATA%\mcREPL\apps\last-run.log`.
 
-Files are hash-verified and atomically installed under `%LOCALAPPDATA%\mcREPL\apps\<product>\<content-hash>`. Successful attachment state is keyed by exact PID, Windows process creation time, and JAR SHA-256 under `.attach-state`, preventing PID-reuse mistakes and repeat attachment pauses. A stale remembered attachment gets one attach-and-run retry.
+Files are hash-verified and atomically installed under `%LOCALAPPDATA%\mcREPL\apps\<128-bit-content-hash>`. The compact content address avoids legacy Java 8 attach-option truncation while retaining stable cache identity. Successful attachment state is keyed by exact PID, Windows process creation time, and JAR SHA-256 under `.attach-state`, preventing PID-reuse mistakes and repeat attachment pauses. A stale remembered attachment gets one attach-and-run retry.
 
 Discovery uses Toolhelp process enumeration, process image paths, native command-line querying, parent launcher paths, and visible window titles. Strong client/server signatures dominate scoring; Minecraft titles are fallback evidence. Known Gradle and IDE JVM signatures are rejected. Only a selected process whose token matches the current user is invoked.
 

@@ -46,6 +46,7 @@ struct Candidate {
 struct App {
     candidates: Vec<Candidate>,
     running: bool,
+    diagnostics: String,
 }
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 
@@ -174,6 +175,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             if id == IDC_DETAILS {
                 let shown = IsWindowVisible(GetDlgItem(hwnd, 104)) != 0;
+                if !shown {
+                    let diagnostics = APP.get().unwrap().lock().unwrap().diagnostics.clone();
+                    set_text(GetDlgItem(hwnd, 104), &diagnostics);
+                }
                 ShowWindow(GetDlgItem(hwnd, 104), if shown { SW_HIDE } else { SW_SHOW });
             }
             0
@@ -185,6 +190,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Err(e) => ("Could not complete the run.", e),
             };
             set_text(GetDlgItem(hwnd, 100), status);
+            APP.get().unwrap().lock().unwrap().diagnostics = detail.clone();
             append_diag(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
@@ -239,10 +245,7 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
 }
 unsafe fn append_diag(hwnd: HWND, text: &str) {
     let edit = GetDlgItem(hwnd, 104);
-    let n = GetWindowTextLengthW(edit);
-    SendMessageW(edit, 0x00B1, n as _, n as _);
-    let w = wide(&format!("{text}\r\n"));
-    SendMessageW(edit, 0x00C2, 0, w.as_ptr() as _);
+    set_text(edit, text);
 }
 
 unsafe fn discover_and_update(hwnd: HWND) {
@@ -314,6 +317,7 @@ unsafe fn start_selected(hwnd: HWND) {
     let hwnd_value = hwnd as usize;
     thread::spawn(move || {
         let result = execute(c);
+        persist_last_result(&result);
         unsafe {
             PostMessageW(
                 hwnd_value as HWND,
@@ -325,11 +329,25 @@ unsafe fn start_selected(hwnd: HWND) {
     });
 }
 
+fn persist_last_result(result: &Result<String, String>) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = Path::new(&local).join("mcREPL").join("apps");
+    let _ = fs::create_dir_all(&dir);
+    let text = match result {
+        Ok(s) => format!("success\n{s}\n"),
+        Err(e) => format!("failure\n{e}\n"),
+    };
+    let _ = fs::write(dir.join("last-run.log"), text);
+}
+
 fn execute(candidate: Candidate) -> Result<String, String> {
     let mut diagnostics = Vec::new();
     validate_identity(&candidate)
         .map_err(|e| format!("Selected process changed or exited: {e}"))?;
     let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
+    let target_temp = Path::new(&local).join("Temp");
     let mut entries = Vec::with_capacity(ARTIFACTS.len() + 1);
     entries.push(JAR);
     entries.extend_from_slice(ARTIFACTS);
@@ -347,6 +365,7 @@ fn execute(candidate: Candidate) -> Result<String, String> {
         let output = invoke(
             &candidate.java,
             &command::attach_args(jar, candidate.identity.pid),
+            &target_temp,
         )
         .map_err(|e| format!("Attach failed: {e}"))?;
         diagnostics.push(format!("attach: {output}"));
@@ -357,6 +376,7 @@ fn execute(candidate: Candidate) -> Result<String, String> {
         match invoke(
             &candidate.java,
             &command::run_args(jar, candidate.identity.pid, artifact),
+            &target_temp,
         ) {
             Ok(output) => {
                 diagnostics.push(format!("run {}: {output}", artifact.display()));
@@ -373,6 +393,7 @@ fn execute(candidate: Candidate) -> Result<String, String> {
                 let attached = invoke(
                     &candidate.java,
                     &command::attach_args(jar, candidate.identity.pid),
+                    &target_temp,
                 )
                 .map_err(|e| format!("Reattach after stale discovery failed: {e}"))?;
                 diagnostics.push(format!("reattach: {attached}"));
@@ -380,6 +401,7 @@ fn execute(candidate: Candidate) -> Result<String, String> {
                 let output = invoke(
                     &candidate.java,
                     &command::run_args(jar, candidate.identity.pid, artifact),
+                    &target_temp,
                 )
                 .map_err(|e| format!("Retry failed: {e}"))?;
                 diagnostics.push(format!("run {} (retry): {output}", artifact.display()));
@@ -394,9 +416,12 @@ fn execute(candidate: Candidate) -> Result<String, String> {
     ))
 }
 
-fn invoke(java: &Path, args: &[OsString]) -> Result<String, String> {
+fn invoke(java: &Path, args: &[OsString], target_temp: &Path) -> Result<String, String> {
     let out = Command::new(java)
         .args(args)
+        .env("TEMP", target_temp)
+        .env("TMP", target_temp)
+        .env("TMPDIR", target_temp)
         .creation_flags(CREATE_NO_WINDOW_FLAG)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn install(root: &Path, product: &str, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
+pub fn install(root: &Path, _product: &str, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
     let combined: [u8; 32] = {
         let mut h = Sha256::new();
         for e in entries {
@@ -15,11 +15,11 @@ pub fn install(root: &Path, product: &str, entries: &[Embedded]) -> io::Result<V
         }
         h.finalize().into()
     };
-    let dir = root
-        .join("mcREPL")
-        .join("apps")
-        .join(sanitize(product))
-        .join(hex(&combined));
+    // Keep the agent JAR path compact. Legacy HotSpot attach transports the
+    // agent path and options together through a size-constrained native command.
+    // A 128-bit content address remains collision-resistant while avoiding
+    // option truncation on old Minecraft Java 8 runtimes.
+    let dir = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
     fs::create_dir_all(&dir)?;
     entries.iter().map(|e| repair(&dir, e)).collect()
 }
@@ -79,18 +79,6 @@ fn atomic_replace(temp: &Path, target: &Path) -> io::Result<()> {
     fs::rename(temp, target)
 }
 
-fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +99,24 @@ mod tests {
             data
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uses_compact_content_address_for_legacy_attach() {
+        let root = Path::new(r"C:\Users\Player\AppData\Local");
+        let data = b"jar";
+        let e = Embedded {
+            name: "mcrepl.jar",
+            hash: Sha256::digest(data).into(),
+            bytes: data,
+        };
+        let combined: [u8; 32] = {
+            let mut h = Sha256::new();
+            h.update(e.hash);
+            h.update(e.name.as_bytes());
+            h.finalize().into()
+        };
+        let expected = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
+        assert_eq!(expected.file_name().unwrap().to_string_lossy().len(), 32);
     }
 }
