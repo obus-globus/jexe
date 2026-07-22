@@ -6,7 +6,7 @@ build = "build.rs"
 
 [dependencies]
 sha2 = "0.10.6"
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -27,7 +27,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [build-dependencies]
 sha2 = "0.10.6"
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+brotli = { version = "8", default-features = false, features = ["std"] }
 
 [profile.release]
 strip = true

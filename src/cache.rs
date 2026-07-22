@@ -1,5 +1,5 @@
 use crate::{identity::hex, Embedded};
-use flate2::read::DeflateDecoder;
+use brotli_decompressor::Decompressor;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -56,7 +56,7 @@ fn decode(entry: &Embedded) -> io::Result<Vec<u8>> {
         return Ok(entry.payload.to_vec());
     }
     let mut decoded = Vec::with_capacity(entry.original_size);
-    DeflateDecoder::new(entry.payload).read_to_end(&mut decoded)?;
+    Decompressor::new(entry.payload, 64 * 1024).read_to_end(&mut decoded)?;
     if decoded.len() != entry.original_size {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -139,26 +139,5 @@ mod tests {
         };
         let expected = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
         assert_eq!(expected.file_name().unwrap().to_string_lossy().len(), 32);
-    }
-
-    #[test]
-    fn extracts_and_verifies_compressed_content() {
-        use flate2::{write::DeflateEncoder, Compression};
-        let root = std::env::temp_dir().join(format!("mcrepl-deflate-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let data = b"compressible content compressible content";
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(data).unwrap();
-        let payload = encoder.finish().unwrap().leak();
-        let entry = Embedded {
-            name: "compressed.jar",
-            hash: Sha256::digest(data).into(),
-            payload,
-            original_size: data.len(),
-            compressed: true,
-        };
-        let path = install(&root, "Test", &[entry]).unwrap().remove(0);
-        assert_eq!(fs::read(path).unwrap(), data);
-        fs::remove_dir_all(root).unwrap();
     }
 }

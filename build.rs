@@ -1,4 +1,4 @@
-use flate2::{write::DeflateEncoder, Compression};
+use brotli::CompressorWriter;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -121,15 +121,12 @@ fn resolve(root: &Path, path: PathBuf) -> PathBuf {
 fn entry(path: &Path, out: &Path) -> String {
     let bytes = fs::read(path).unwrap();
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
-    let already_compressed = bytes.starts_with(b"MCREPL");
-    let encoded = if already_compressed {
-        Vec::new()
-    } else {
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = CompressorWriter::new(&mut encoded, 64 * 1024, 11, 22);
         encoder.write_all(&bytes).unwrap();
-        encoder.finish().unwrap()
-    };
-    let (payload, compressed) = if !already_compressed && encoded.len() < bytes.len() {
+    }
+    let (payload, compressed) = if encoded.len() < bytes.len() {
         (encoded.as_slice(), true)
     } else {
         (bytes.as_slice(), false)

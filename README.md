@@ -33,7 +33,7 @@ Unset the override to return to automatic discovery: `Remove-Item Env:MCREPL_ART
 
 The embedded JAR and artifacts are ignored by git. They are compiled directly into the EXE and are not runtime sidecars.
 
-Inputs that are not already compressed are raw-deflate compressed at build time when that makes them smaller. A stored (uncompressed ZIP) mcREPL JAR gives the outer compressor the best result. `.mcrepl` bundles already carry their own DEFLATE envelope and are embedded byte-for-byte without a redundant second layer. Extraction verifies the original size and SHA-256 before the files are used.
+Embedded inputs are Brotli-compressed at build time when that makes them smaller. A stored (uncompressed ZIP) mcREPL JAR gives the outer compressor the best result; already-compressed `.mcrepl` bundles keep the Brotli layer only when it still saves space. Extraction verifies the original size and SHA-256 before the files are used.
 
 ## Runtime behavior
 
