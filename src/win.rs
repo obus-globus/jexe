@@ -22,9 +22,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Graphics::Gdi::*,
     Security::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
-    UI::{Controls::*, WindowsAndMessaging::*},
+    UI::{Controls::SetWindowTheme, WindowsAndMessaging::*},
 };
 
 const PRODUCT: &str = env!("MCREPL_PRODUCT_NAME");
@@ -33,15 +34,11 @@ const WM_WORK_DONE: u32 = WM_APP + 1;
 const WM_PROGRESS: u32 = WM_APP + 2;
 const IDC_LIST: i32 = 101;
 const IDC_RUN: i32 = 102;
-const IDC_DETAILS: i32 = 103;
-const IDC_PROGRESS: i32 = 105;
 const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
 const CLIENT_WIDTH: i32 = 430;
-const COMPACT_HEIGHT: i32 = 68;
+const COMPACT_HEIGHT: i32 = 62;
 const PICKER_HEIGHT: i32 = 202;
 const DETAILS_HEIGHT: i32 = 140;
-const PBM_SETPOS_: u32 = WM_USER + 2;
-const PBM_SETRANGE32_: u32 = WM_USER + 6;
 
 struct Progress {
     text: String,
@@ -63,17 +60,22 @@ struct App {
     diagnostics: String,
     picker: bool,
     details: bool,
+    status: String,
+    progress_position: u32,
+    progress_total: u32,
 }
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
+static BACKGROUND_BRUSH: OnceLock<usize> = OnceLock::new();
+static UI_FONT: OnceLock<usize> = OnceLock::new();
 
 pub fn run() {
     APP.set(Mutex::new(App::default())).ok();
     unsafe {
-        let controls = INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_PROGRESS_CLASS,
-        };
-        InitCommonControlsEx(&controls);
+        let background = CreateSolidBrush(rgb(25, 27, 31));
+        BACKGROUND_BRUSH.set(background as usize).ok();
+        let face = wide("Segoe UI");
+        let ui_font = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        UI_FONT.set(ui_font as usize).ok();
         let instance = GetModuleHandleW(null());
         let class = wide("McReplLauncherWindow");
         let wc = WNDCLASSW {
@@ -81,7 +83,7 @@ pub fn run() {
             hInstance: instance,
             lpszClassName: class.as_ptr(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: (5 + 1) as _,
+            hbrBackground: background,
             ..zeroed()
         };
         RegisterClassW(&wc);
@@ -116,21 +118,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_CREATE => {
             let font = GetStockObject(DEFAULT_GUI_FONT);
-            let face = wide("Segoe UI");
-            let heading_font =
-                CreateFontW(-18, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            control(
-                hwnd,
-                "STATIC",
-                "Waiting for Minecraft…",
-                WS_CHILD | WS_VISIBLE,
-                18,
-                12,
-                360,
-                20,
-                100,
-                heading_font,
-            );
+            {
+                let mut app = APP.get().unwrap().lock().unwrap();
+                app.status = "Waiting for Minecraft…".into();
+                app.progress_total = 1;
+            }
             control(
                 hwnd,
                 "LISTBOX",
@@ -157,22 +149,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             );
             control(
                 hwnd,
-                "BUTTON",
-                "",
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32 | BS_FLAT as u32,
-                390,
-                9,
-                26,
-                24,
-                IDC_DETAILS,
-                font,
-            );
-            control(
-                hwnd,
                 "EDIT",
                 "",
                 WS_CHILD
-                    | WS_BORDER
                     | ES_MULTILINE as u32
                     | ES_READONLY as u32
                     | ES_AUTOVSCROLL as u32
@@ -182,26 +161,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 402,
                 124,
                 104,
-                font,
+                *UI_FONT.get().unwrap() as _,
             );
-            let progress_class = wide("msctls_progress32");
-            let progress = CreateWindowExW(
-                0,
-                progress_class.as_ptr(),
-                null(),
-                WS_CHILD | WS_VISIBLE,
-                14,
-                42,
-                402,
-                10,
-                hwnd,
-                IDC_PROGRESS as _,
-                GetModuleHandleW(null()),
-                null(),
-            );
-            SendMessageW(progress, PBM_SETRANGE32_, 0, 1);
-            let info = LoadIconW(null_mut(), IDI_INFORMATION);
-            SendMessageW(GetDlgItem(hwnd, IDC_DETAILS), 0x00F7, 1, info as _);
+            let dark = wide("DarkMode_Explorer");
+            SetWindowTheme(GetDlgItem(hwnd, 104), dark.as_ptr(), null());
             resize_window(hwnd);
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             discover_and_update(hwnd);
@@ -216,26 +179,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if id == IDC_RUN || (id == IDC_LIST && ((wp >> 16) as u16) == LBN_DBLCLK as u16) {
                 start_selected(hwnd);
             }
-            if id == IDC_DETAILS {
+            0
+        }
+        WM_LBUTTONUP => {
+            let x = (lp as u32 & 0xffff) as i16 as i32;
+            let y = ((lp as u32 >> 16) & 0xffff) as i16 as i32;
+            if x >= 382 && y <= 36 {
                 let mut app = APP.get().unwrap().lock().unwrap();
                 app.details = !app.details;
                 if app.details {
-                    let diagnostics = app.diagnostics.clone();
-                    set_text(GetDlgItem(hwnd, 104), &diagnostics);
+                    set_diagnostics(hwnd, &app.diagnostics);
                 }
                 let shown = app.details;
                 drop(app);
                 ShowWindow(GetDlgItem(hwnd, 104), if shown { SW_SHOW } else { SW_HIDE });
                 resize_window(hwnd);
+                InvalidateRect(hwnd, null(), 0);
             }
             0
         }
         WM_PROGRESS => {
             let progress = Box::from_raw(lp as *mut Progress);
-            set_text(GetDlgItem(hwnd, 100), &progress.text);
-            let bar = GetDlgItem(hwnd, IDC_PROGRESS);
-            SendMessageW(bar, PBM_SETRANGE32_, 0, progress.total as _);
-            SendMessageW(bar, PBM_SETPOS_, progress.position as _, 0);
+            let mut app = APP.get().unwrap().lock().unwrap();
+            app.status = progress.text;
+            app.progress_position = progress.position;
+            app.progress_total = progress.total;
+            drop(app);
+            InvalidateRect(hwnd, null(), 0);
             0
         }
         WM_WORK_DONE => {
@@ -244,14 +214,87 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Ok(s) => ("Completed successfully.", s),
                 Err(e) => ("Could not complete the run.", e),
             };
-            set_text(GetDlgItem(hwnd, 100), status);
-            APP.get().unwrap().lock().unwrap().diagnostics = detail.clone();
+            let mut app = APP.get().unwrap().lock().unwrap();
+            app.status = status.into();
+            app.diagnostics = detail.clone();
+            app.progress_position = ARTIFACTS.len() as u32 + 2;
+            app.progress_total = ARTIFACTS.len() as u32 + 2;
+            drop(app);
             append_diag(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
-            let bar = GetDlgItem(hwnd, IDC_PROGRESS);
-            SendMessageW(bar, PBM_SETPOS_, ARTIFACTS.len() + 2, 0);
+            InvalidateRect(hwnd, null(), 0);
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             0
+        }
+        WM_PAINT => {
+            let mut paint: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let mut client: RECT = zeroed();
+            GetClientRect(hwnd, &mut client);
+            FillRect(dc, &client, *BACKGROUND_BRUSH.get().unwrap() as _);
+            SelectObject(dc, *UI_FONT.get().unwrap() as _);
+            SetBkMode(dc, 1);
+            let app = APP.get().unwrap().lock().unwrap();
+            SetTextColor(dc, rgb(235, 237, 240));
+            let mut status_rect = RECT {
+                left: 14,
+                top: 8,
+                right: 378,
+                bottom: 35,
+            };
+            let status = wide(&app.status);
+            DrawTextW(
+                dc,
+                status.as_ptr(),
+                -1,
+                &mut status_rect,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SetTextColor(dc, rgb(139, 198, 155));
+            let mut info_rect = RECT {
+                left: 388,
+                top: 8,
+                right: 416,
+                bottom: 35,
+            };
+            let info = wide("i");
+            DrawTextW(
+                dc,
+                info.as_ptr(),
+                -1,
+                &mut info_rect,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+            );
+            let track = RECT {
+                left: 14,
+                top: 44,
+                right: 416,
+                bottom: 48,
+            };
+            let track_brush = CreateSolidBrush(rgb(52, 56, 63));
+            FillRect(dc, &track, track_brush);
+            DeleteObject(track_brush as _);
+            if app.progress_total > 0 && app.progress_position > 0 {
+                let width = 402 * app.progress_position.min(app.progress_total) as i32
+                    / app.progress_total as i32;
+                let fill = RECT {
+                    right: 14 + width,
+                    ..track
+                };
+                let accent = CreateSolidBrush(rgb(80, 177, 108));
+                FillRect(dc, &fill, accent);
+                DeleteObject(accent as _);
+            }
+            drop(app);
+            EndPaint(hwnd, &paint);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let dc = wp as HDC;
+            SetTextColor(dc, rgb(224, 227, 231));
+            SetBkColor(dc, rgb(25, 27, 31));
+            *BACKGROUND_BRUSH.get().unwrap() as _
         }
         WM_CLOSE => {
             DestroyWindow(hwnd);
@@ -301,8 +344,10 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
     SetWindowTextW(hwnd, w.as_ptr());
 }
 unsafe fn append_diag(hwnd: HWND, text: &str) {
-    let edit = GetDlgItem(hwnd, 104);
-    set_text(edit, text);
+    set_diagnostics(hwnd, text);
+}
+unsafe fn set_diagnostics(hwnd: HWND, text: &str) {
+    set_text(GetDlgItem(hwnd, 104), &text.replace('\n', "\r\n"));
 }
 
 unsafe fn resize_window(hwnd: HWND) {
@@ -375,31 +420,33 @@ unsafe fn discover_and_update(hwnd: HWND) {
     match app.candidates.len() {
         0 => {
             app.picker = false;
-            set_text(GetDlgItem(hwnd, 100), "Waiting for Minecraft…");
+            app.status = "Waiting for Minecraft…".into();
+            app.progress_position = 0;
+            app.progress_total = 1;
             ShowWindow(list, SW_HIDE);
             ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_HIDE);
             drop(app);
             resize_window(hwnd);
+            InvalidateRect(hwnd, null(), 0);
         }
         1 => {
             app.picker = false;
-            set_text(GetDlgItem(hwnd, 100), "Minecraft found. Preparing…");
+            app.status = "Minecraft found. Preparing…".into();
             SendMessageW(list, LB_SETCURSEL, 0, 0);
             drop(app);
             resize_window(hwnd);
+            InvalidateRect(hwnd, null(), 0);
             start_selected(hwnd);
         }
         n => {
             app.picker = true;
-            set_text(
-                GetDlgItem(hwnd, 100),
-                &format!("{n} Minecraft instances found. Choose one:"),
-            );
+            app.status = format!("{n} Minecraft instances found. Choose one:");
             ShowWindow(list, SW_SHOW);
             ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
             SendMessageW(list, LB_SETCURSEL, 0, 0);
             drop(app);
             resize_window(hwnd);
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 }
@@ -814,3 +861,7 @@ unsafe extern "system" {
 type Hgdiobj = *mut c_void;
 type Hmodule = *mut c_void;
 const DEFAULT_GUI_FONT: i32 = 17;
+
+const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
+    red | (green << 8) | (blue << 16)
+}
