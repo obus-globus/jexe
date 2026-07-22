@@ -121,10 +121,15 @@ fn resolve(root: &Path, path: PathBuf) -> PathBuf {
 fn entry(path: &Path, out: &Path) -> String {
     let bytes = fs::read(path).unwrap();
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&bytes).unwrap();
-    let encoded = encoder.finish().unwrap();
-    let (payload, compressed) = if encoded.len() < bytes.len() {
+    let already_compressed = bytes.starts_with(b"MCREPL");
+    let encoded = if already_compressed {
+        Vec::new()
+    } else {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    let (payload, compressed) = if !already_compressed && encoded.len() < bytes.len() {
         (encoded.as_slice(), true)
     } else {
         (bytes.as_slice(), false)
