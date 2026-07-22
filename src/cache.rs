@@ -1,8 +1,9 @@
 use crate::{identity::hex, Embedded};
+use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -33,9 +34,10 @@ fn repair(dir: &Path, entry: &Embedded) -> io::Result<PathBuf> {
         return Ok(target);
     }
     let temp = dir.join(format!(".{}.{}.new", entry.name, std::process::id()));
+    let decoded = decode(entry)?;
     {
         let mut f = fs::File::create(&temp)?;
-        f.write_all(entry.bytes)?;
+        f.write_all(&decoded)?;
         f.sync_all()?;
     }
     atomic_replace(&temp, &target)?;
@@ -47,6 +49,21 @@ fn repair(dir: &Path, entry: &Embedded) -> io::Result<PathBuf> {
         ));
     }
     Ok(target)
+}
+
+fn decode(entry: &Embedded) -> io::Result<Vec<u8>> {
+    if !entry.compressed {
+        return Ok(entry.payload.to_vec());
+    }
+    let mut decoded = Vec::with_capacity(entry.original_size);
+    DeflateDecoder::new(entry.payload).read_to_end(&mut decoded)?;
+    if decoded.len() != entry.original_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "embedded payload size mismatch",
+        ));
+    }
+    Ok(decoded)
 }
 
 #[cfg(windows)]
@@ -90,7 +107,9 @@ mod tests {
         let e = Embedded {
             name: "x.jar",
             hash: Sha256::digest(data).into(),
-            bytes: data,
+            payload: data,
+            original_size: data.len(),
+            compressed: false,
         };
         let p = install(&root, "Test", &[e]).unwrap().remove(0);
         fs::write(&p, b"bad").unwrap();
@@ -108,7 +127,9 @@ mod tests {
         let e = Embedded {
             name: "mcrepl.jar",
             hash: Sha256::digest(data).into(),
-            bytes: data,
+            payload: data,
+            original_size: data.len(),
+            compressed: false,
         };
         let combined: [u8; 32] = {
             let mut h = Sha256::new();
@@ -118,5 +139,26 @@ mod tests {
         };
         let expected = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
         assert_eq!(expected.file_name().unwrap().to_string_lossy().len(), 32);
+    }
+
+    #[test]
+    fn extracts_and_verifies_compressed_content() {
+        use flate2::{write::DeflateEncoder, Compression};
+        let root = std::env::temp_dir().join(format!("mcrepl-deflate-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data = b"compressible content compressible content";
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(data).unwrap();
+        let payload = encoder.finish().unwrap().leak();
+        let entry = Embedded {
+            name: "compressed.jar",
+            hash: Sha256::digest(data).into(),
+            payload,
+            original_size: data.len(),
+            compressed: true,
+        };
+        let path = install(&root, "Test", &[entry]).unwrap().remove(0);
+        assert_eq!(fs::read(path).unwrap(), data);
+        fs::remove_dir_all(root).unwrap();
     }
 }

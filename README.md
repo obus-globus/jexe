@@ -33,6 +33,8 @@ Unset the override to return to automatic discovery: `Remove-Item Env:MCREPL_ART
 
 The embedded JAR and artifacts are ignored by git. They are compiled directly into the EXE and are not runtime sidecars.
 
+Embedded inputs are raw-deflate compressed at build time when compression makes them smaller. A stored (uncompressed ZIP) mcREPL JAR gives the outer compressor the best result. Extraction verifies the original size and SHA-256 before the files are used.
+
 ## Runtime behavior
 
 - No match: shows **Waiting for Minecraft…** and polls every 1.5 seconds.

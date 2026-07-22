@@ -1,6 +1,8 @@
+use flate2::{write::DeflateEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -52,10 +54,10 @@ fn main() {
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut source = String::from("pub static JAR: Embedded = ");
-    source.push_str(&entry(&jar));
+    source.push_str(&entry(&jar, &out));
     source.push_str(";\npub static ARTIFACTS: &[Embedded] = &[\n");
     for artifact in &artifacts {
-        source.push_str(&format!("    {},\n", entry(artifact)));
+        source.push_str(&format!("    {},\n", entry(artifact, &out)));
     }
     source.push_str("];\n");
     fs::write(out.join("embedded.rs"), source).unwrap();
@@ -116,9 +118,26 @@ fn resolve(root: &Path, path: PathBuf) -> PathBuf {
         root.join(path)
     }
 }
-fn entry(path: &Path) -> String {
+fn entry(path: &Path, out: &Path) -> String {
     let bytes = fs::read(path).unwrap();
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&bytes).unwrap();
+    let encoded = encoder.finish().unwrap();
+    let (payload, compressed) = if encoded.len() < bytes.len() {
+        (encoded.as_slice(), true)
+    } else {
+        (bytes.as_slice(), false)
+    };
+    let payload_path = out.join(format!("{}.payload", hex(&hash)));
+    fs::write(&payload_path, payload).unwrap();
     let name = path.file_name().unwrap().to_string_lossy();
-    format!("Embedded {{ name: {name:?}, hash: {hash:?}, bytes: include_bytes!({path:?}) }}")
+    format!(
+        "Embedded {{ name: {name:?}, hash: {hash:?}, payload: include_bytes!({payload_path:?}), original_size: {}, compressed: {compressed} }}",
+        bytes.len()
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

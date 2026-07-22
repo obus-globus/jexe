@@ -6,6 +6,7 @@ build = "build.rs"
 
 [dependencies]
 sha2 = "0.10.6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -26,6 +27,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [build-dependencies]
 sha2 = "0.10.6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 strip = true
