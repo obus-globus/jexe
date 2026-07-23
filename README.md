@@ -16,11 +16,11 @@ The default build discovers all root-level `*.mcrepl` files lexically. Inputs ca
 $env:MCREPL_PRODUCT_NAME = 'My mcREPL App'
 $env:MCREPL_JAR = 'inputs\mcrepl.jar'
 $env:MCREPL_ARTIFACTS = 'inputs\first.mcrepl;inputs\second.mcrepl'
-$env:MCREPL_ICON = 'assets\app.ico'
+$env:MCREPL_ICON = 'assets\alternate.ico'
 cargo build --release
 ```
 
-`MCREPL_ARTIFACTS` is a Windows path list (`;`-separated); its order is execution order. The icon is optional. `rc.exe` or `windres.exe` embeds version/product metadata and the chosen icon when available.
+`MCREPL_ARTIFACTS` is a Windows path list (`;`-separated); its order is execution order. The build uses root-level `icon.ico` by default; `MCREPL_ICON` overrides it. `rc.exe` or `windres.exe` embeds version/product metadata and the chosen icon when available.
 
 For example, to bundle three modules from the project root in an explicit order:
 

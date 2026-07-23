@@ -69,18 +69,17 @@ fn main() {
 }
 
 fn windows_resources(root: &Path, out: &Path, product: &str) {
-    let icon = env::var_os("MCREPL_ICON")
-        .map(PathBuf::from)
-        .map(|p| resolve(root, p));
-    if let Some(ref path) = icon {
-        assert!(path.is_file(), "icon not found: {}", path.display());
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
+    let icon = resolve(
+        root,
+        env::var_os("MCREPL_ICON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "icon.ico".into()),
+    );
+    assert!(icon.is_file(), "icon not found: {}", icon.display());
+    println!("cargo:rerun-if-changed={}", icon.display());
     let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut rc = String::new();
-    if let Some(path) = icon {
-        rc.push_str(&format!("1 ICON \"{}\"\n", escape(&path.to_string_lossy())));
-    }
+    rc.push_str(&format!("1 ICON \"{}\"\n", escape(&icon.to_string_lossy())));
     rc.push_str(&format!(
         "1 VERSIONINFO\nFILEVERSION 0,1,0,0\nPRODUCTVERSION 0,1,0,0\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904b0\"\n  BEGIN\n   VALUE \"FileDescription\", \"{}\\0\"\n   VALUE \"ProductName\", \"{}\\0\"\n   VALUE \"OriginalFilename\", \"mcrepl-jexe.exe\\0\"\n  END\n END\n BLOCK \"VarFileInfo\" BEGIN VALUE \"Translation\", 0x409, 1200 END\nEND\n",
         escape(product), escape(product)
