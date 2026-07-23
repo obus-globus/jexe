@@ -80,6 +80,24 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
     let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut rc = String::new();
     rc.push_str(&format!("1 ICON \"{}\"\n", escape(&icon.to_string_lossy())));
+    let manifest_path = out.join("app.manifest");
+    fs::write(
+        &manifest_path,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+ <application xmlns="urn:schemas-microsoft-com:asm.v3">
+  <windowsSettings>
+   <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+   <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+  </windowsSettings>
+ </application>
+</assembly>"#,
+    )
+    .unwrap();
+    rc.push_str(&format!(
+        "1 24 \"{}\"\n",
+        escape(&manifest_path.to_string_lossy())
+    ));
     rc.push_str(&format!(
         "1 VERSIONINFO\nFILEVERSION 0,1,0,0\nPRODUCTVERSION 0,1,0,0\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904b0\"\n  BEGIN\n   VALUE \"FileDescription\", \"{}\\0\"\n   VALUE \"ProductName\", \"{}\\0\"\n   VALUE \"OriginalFilename\", \"mcrepl-jexe.exe\\0\"\n  END\n END\n BLOCK \"VarFileInfo\" BEGIN VALUE \"Translation\", 0x409, 1200 END\nEND\n",
         escape(product), escape(product)

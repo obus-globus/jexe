@@ -17,7 +17,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr::{null, null_mut},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, OnceLock,
+    },
     thread,
 };
 use windows_sys::Win32::{
@@ -25,7 +28,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     Security::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
-    UI::{Controls::SetWindowTheme, WindowsAndMessaging::*},
+    UI::{Controls::SetWindowTheme, HiDpi::*, WindowsAndMessaging::*},
 };
 
 const PRODUCT: &str = env!("MCREPL_PRODUCT_NAME");
@@ -67,16 +70,15 @@ struct App {
 }
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 static BACKGROUND_BRUSH: OnceLock<usize> = OnceLock::new();
-static UI_FONT: OnceLock<usize> = OnceLock::new();
+static UI_FONT: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run() {
     APP.set(Mutex::new(App::default())).ok();
     unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let background = CreateSolidBrush(rgb(25, 27, 31));
         BACKGROUND_BRUSH.set(background as usize).ok();
-        let face = wide("Segoe UI");
-        let ui_font = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        UI_FONT.set(ui_font as usize).ok();
+        replace_font(GetDpiForSystem());
         let instance = GetModuleHandleW(null());
         let class = wide("McReplLauncherWindow");
         let wc = WNDCLASSW {
@@ -96,8 +98,8 @@ pub fn run() {
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            430,
-            106,
+            scale_for_dpi(CLIENT_WIDTH, GetDpiForSystem()),
+            scale_for_dpi(106, GetDpiForSystem()),
             null_mut(),
             null_mut(),
             instance,
@@ -118,7 +120,11 @@ pub fn run() {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let font = GetStockObject(DEFAULT_GUI_FONT);
+            let old_font = replace_font(GetDpiForWindow(hwnd));
+            if old_font != 0 {
+                DeleteObject(old_font as _);
+            }
+            let font = UI_FONT.load(Ordering::Relaxed) as _;
             {
                 let mut app = APP.get().unwrap().lock().unwrap();
                 app.status = "Waiting for Minecraft…".into();
@@ -129,10 +135,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 "LISTBOX",
                 "",
                 WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
-                18,
-                65,
-                398,
-                96,
+                scale(hwnd, 18),
+                scale(hwnd, 65),
+                scale(hwnd, 398),
+                scale(hwnd, 96),
                 IDC_LIST,
                 font,
             );
@@ -141,10 +147,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 "BUTTON",
                 "Run",
                 WS_CHILD | BS_DEFPUSHBUTTON as u32,
-                332,
-                170,
-                84,
-                26,
+                scale(hwnd, 332),
+                scale(hwnd, 170),
+                scale(hwnd, 84),
+                scale(hwnd, 26),
                 IDC_RUN,
                 font,
             );
@@ -157,12 +163,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     | ES_READONLY as u32
                     | ES_AUTOVSCROLL as u32
                     | WS_VSCROLL,
-                14,
-                76,
-                402,
-                124,
+                scale(hwnd, 14),
+                scale(hwnd, 76),
+                scale(hwnd, 402),
+                scale(hwnd, 124),
                 104,
-                *UI_FONT.get().unwrap() as _,
+                font,
             );
             let dark = wide("DarkMode_Explorer");
             SetWindowTheme(GetDlgItem(hwnd, 104), dark.as_ptr(), null());
@@ -180,6 +186,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             DestroyWindow(hwnd);
             0
         }
+        WM_DPICHANGED => {
+            let suggested = &*(lp as *const RECT);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let old_font = replace_font((wp & 0xffff) as u32);
+            layout_controls(hwnd);
+            if old_font != 0 {
+                DeleteObject(old_font as _);
+            }
+            resize_window(hwnd);
+            InvalidateRect(hwnd, null(), 1);
+            0
+        }
         WM_COMMAND => {
             let id = (wp & 0xffff) as i32;
             if id == IDC_RUN || (id == IDC_LIST && ((wp >> 16) as u16) == LBN_DBLCLK as u16) {
@@ -190,7 +216,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONUP => {
             let x = (lp as u32 & 0xffff) as i16 as i32;
             let y = ((lp as u32 >> 16) & 0xffff) as i16 as i32;
-            if x >= 382 && y <= 36 {
+            if x >= scale(hwnd, 382) && y <= scale(hwnd, 36) {
                 let mut app = APP.get().unwrap().lock().unwrap();
                 app.details = !app.details;
                 if app.details {
@@ -243,15 +269,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut client: RECT = zeroed();
             GetClientRect(hwnd, &mut client);
             FillRect(dc, &client, *BACKGROUND_BRUSH.get().unwrap() as _);
-            SelectObject(dc, *UI_FONT.get().unwrap() as _);
+            SelectObject(dc, UI_FONT.load(Ordering::Relaxed) as _);
             SetBkMode(dc, 1);
             let app = APP.get().unwrap().lock().unwrap();
             SetTextColor(dc, rgb(235, 237, 240));
             let mut status_rect = RECT {
-                left: 14,
-                top: 8,
-                right: 378,
-                bottom: 35,
+                left: scale(hwnd, 14),
+                top: scale(hwnd, 8),
+                right: scale(hwnd, 378),
+                bottom: scale(hwnd, 35),
             };
             let status = wide(&app.status);
             DrawTextW(
@@ -263,10 +289,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             );
             SetTextColor(dc, rgb(139, 198, 155));
             let mut info_rect = RECT {
-                left: 388,
-                top: 8,
-                right: 416,
-                bottom: 35,
+                left: scale(hwnd, 388),
+                top: scale(hwnd, 8),
+                right: scale(hwnd, 416),
+                bottom: scale(hwnd, 35),
             };
             let info = wide("i");
             DrawTextW(
@@ -277,19 +303,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
             );
             let track = RECT {
-                left: 14,
-                top: 44,
-                right: 416,
-                bottom: 48,
+                left: scale(hwnd, 14),
+                top: scale(hwnd, 44),
+                right: scale(hwnd, 416),
+                bottom: scale(hwnd, 48),
             };
             let track_brush = CreateSolidBrush(rgb(52, 56, 63));
             FillRect(dc, &track, track_brush);
             DeleteObject(track_brush as _);
             if app.progress_total > 0 && app.progress_position > 0 {
-                let width = 402 * app.progress_position.min(app.progress_total) as i32
+                let width = scale(hwnd, 402) * app.progress_position.min(app.progress_total) as i32
                     / app.progress_total as i32;
                 let fill = RECT {
-                    right: 14 + width,
+                    right: scale(hwnd, 14) + width,
                     ..track
                 };
                 let accent = CreateSolidBrush(rgb(80, 177, 108));
@@ -369,17 +395,19 @@ unsafe fn resize_window(hwnd: HWND) {
         COMPACT_HEIGHT
     };
     let client_height = base + if app.details { DETAILS_HEIGHT } else { 0 };
+    drop(app);
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: CLIENT_WIDTH,
-        bottom: client_height,
+        right: scale(hwnd, CLIENT_WIDTH),
+        bottom: scale(hwnd, client_height),
     };
-    AdjustWindowRectEx(
+    AdjustWindowRectExForDpi(
         &mut rect,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         0,
         0,
+        GetDpiForWindow(hwnd),
     );
     SetWindowPos(
         hwnd,
@@ -390,14 +418,74 @@ unsafe fn resize_window(hwnd: HWND) {
         rect.bottom - rect.top,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
+    layout_controls(hwnd);
+}
+
+unsafe fn layout_controls(hwnd: HWND) {
+    let app = APP.get().unwrap().lock().unwrap();
+    let base = if app.picker {
+        PICKER_HEIGHT
+    } else {
+        COMPACT_HEIGHT
+    };
+    drop(app);
+    let font = UI_FONT.load(Ordering::Relaxed);
+    for id in [IDC_LIST, IDC_RUN, 104] {
+        SendMessageW(GetDlgItem(hwnd, id), WM_SETFONT, font, 1);
+    }
     MoveWindow(
-        GetDlgItem(hwnd, 104),
-        14,
-        base + 8,
-        402,
-        DETAILS_HEIGHT - 16,
+        GetDlgItem(hwnd, IDC_LIST),
+        scale(hwnd, 18),
+        scale(hwnd, 65),
+        scale(hwnd, 398),
+        scale(hwnd, 96),
         1,
     );
+    MoveWindow(
+        GetDlgItem(hwnd, IDC_RUN),
+        scale(hwnd, 332),
+        scale(hwnd, 170),
+        scale(hwnd, 84),
+        scale(hwnd, 26),
+        1,
+    );
+    MoveWindow(
+        GetDlgItem(hwnd, 104),
+        scale(hwnd, 14),
+        scale(hwnd, base + 8),
+        scale(hwnd, 402),
+        scale(hwnd, DETAILS_HEIGHT - 16),
+        1,
+    );
+}
+
+unsafe fn replace_font(dpi: u32) -> usize {
+    let face = wide("Segoe UI");
+    let font = CreateFontW(
+        -scale_for_dpi(16, dpi),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        face.as_ptr(),
+    );
+    UI_FONT.swap(font as usize, Ordering::Relaxed)
+}
+
+unsafe fn scale(hwnd: HWND, value: i32) -> i32 {
+    scale_for_dpi(value, GetDpiForWindow(hwnd))
+}
+
+fn scale_for_dpi(value: i32, dpi: u32) -> i32 {
+    (value * dpi as i32 + 48) / 96
 }
 
 unsafe fn discover_and_update(hwnd: HWND) {
@@ -851,7 +939,6 @@ unsafe extern "system" {
 }
 #[link(name = "gdi32")]
 unsafe extern "system" {
-    fn GetStockObject(object: i32) -> Hgdiobj;
     fn CreateFontW(
         height: i32,
         width: i32,
@@ -871,8 +958,6 @@ unsafe extern "system" {
 }
 type Hgdiobj = *mut c_void;
 type Hmodule = *mut c_void;
-const DEFAULT_GUI_FONT: i32 = 17;
-
 const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
     red | (green << 8) | (blue << 16)
 }
