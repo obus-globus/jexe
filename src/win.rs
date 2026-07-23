@@ -30,6 +30,7 @@ use windows_sys::Win32::{
 
 const PRODUCT: &str = env!("MCREPL_PRODUCT_NAME");
 const TIMER_DISCOVER: usize = 1;
+const TIMER_CLOSE: usize = 2;
 const WM_WORK_DONE: u32 = WM_APP + 1;
 const WM_PROGRESS: u32 = WM_APP + 2;
 const IDC_LIST: i32 = 101;
@@ -174,6 +175,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             discover_and_update(hwnd);
             0
         }
+        WM_TIMER if wp == TIMER_CLOSE => {
+            KillTimer(hwnd, TIMER_CLOSE);
+            DestroyWindow(hwnd);
+            0
+        }
         WM_COMMAND => {
             let id = (wp & 0xffff) as i32;
             if id == IDC_RUN || (id == IDC_LIST && ((wp >> 16) as u16) == LBN_DBLCLK as u16) {
@@ -210,9 +216,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_WORK_DONE => {
             let result = Box::from_raw(lp as *mut Result<String, String>);
-            let (status, detail) = match *result {
-                Ok(s) => ("Completed successfully.", s),
-                Err(e) => ("Could not complete the run.", e),
+            let (status, detail, succeeded) = match *result {
+                Ok(s) => ("Completed successfully.", s, true),
+                Err(e) => ("Could not complete the run.", e, false),
             };
             let mut app = APP.get().unwrap().lock().unwrap();
             app.status = status.into();
@@ -223,7 +229,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             append_diag(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
             InvalidateRect(hwnd, null(), 0);
-            SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
+            if succeeded {
+                KillTimer(hwnd, TIMER_DISCOVER);
+                SetTimer(hwnd, TIMER_CLOSE, 1000, None);
+            } else {
+                SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
+            }
             0
         }
         WM_PAINT => {
