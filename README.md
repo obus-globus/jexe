@@ -1,6 +1,6 @@
 # mcREPL JEXE
 
-A small Windows x64 GUI launcher that embeds `mcrepl.jar` and one or more already-compiled `.mcrepl` artifacts. It finds same-user Minecraft JVMs, reuses that process's own Java executable, attaches mcREPL when needed, and runs every bundled artifact in order. No configured or installed Java is used.
+A small Windows x64 GUI launcher that embeds `mcrepl.jar` and one or more already-compiled `.mcrepl` artifacts. It finds same-user Minecraft JVMs, reuses that process's own Java executable, attaches mcREPL when needed, and toggles every bundled artifact in order. No configured or installed Java is used.
 
 ## Build
 
@@ -42,6 +42,7 @@ Embedded inputs are Brotli-compressed at build time when that makes them smaller
 - Several matches: presents a compact native list with PID, Java path, and confidence.
 - A selected JVM that is still loading Minecraft remains selected and is retried until its
   client/server target identity becomes ready or the process exits.
+- Each launch toggles the bundled REPLs: absent REPLs are installed and installed REPLs are uninstalled.
 - Diagnostics are hidden until expanded. Child processes have hidden windows and captured output; the latest result is also written to `%LOCALAPPDATA%\mcREPL\apps\last-run.log`.
 
 Files are hash-verified and atomically installed under `%LOCALAPPDATA%\mcREPL\apps\<128-bit-content-hash>`. The compact content address avoids legacy Java 8 attach-option truncation while retaining stable cache identity. Successful attachment state is keyed by exact PID, Windows process creation time, and JAR SHA-256 under `.attach-state`, preventing PID-reuse mistakes and repeat attachment pauses. A stale remembered attachment gets one attach-and-run retry.

@@ -1,6 +1,6 @@
 /target/
+/dist/
 /*.jar
 /*.mcrepl
 /.idea/
 /.vscode/
-

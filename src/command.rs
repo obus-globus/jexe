@@ -8,11 +8,11 @@ pub fn attach_args(jar: &Path, pid: u32) -> Vec<OsString> {
         pid.to_string().into(),
     ]
 }
-pub fn run_args(jar: &Path, pid: u32, artifact: &Path) -> Vec<OsString> {
+pub fn toggle_args(jar: &Path, pid: u32, artifact: &Path) -> Vec<OsString> {
     vec![
         "-jar".into(),
         jar.as_os_str().into(),
-        "run".into(),
+        "toggle".into(),
         pid.to_string().into(),
         artifact.as_os_str().into(),
     ]
@@ -30,11 +30,11 @@ mod tests {
             vec!["-jar", r"C:\Unicode 路径\mcrepl.jar", "attach", "17"]
         );
         assert_eq!(
-            run_args(j, 17, a),
+            toggle_args(j, 17, a),
             vec![
                 "-jar",
                 r"C:\Unicode 路径\mcrepl.jar",
-                "run",
+                "toggle",
                 "17",
                 r"C:\x y\a.mcrepl"
             ]

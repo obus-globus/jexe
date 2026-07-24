@@ -649,7 +649,7 @@ where
             validate_identity(&candidate).map_err(|e| format!("Game exited: {e}"))?;
             let failure = match invoke(
                 &candidate.java,
-                &command::run_args(jar, candidate.identity.pid, artifact),
+                &command::toggle_args(jar, candidate.identity.pid, artifact),
                 &target_temp,
             ) {
                 Ok(output) => {
