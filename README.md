@@ -31,6 +31,8 @@ cargo build --release
 
 Unset the override to return to automatic discovery: `Remove-Item Env:MCREPL_ARTIFACTS`.
 
+Embedded inputs must have distinct filenames, ignoring case, even when selected from different directories. Duplicate names are rejected before packaging or extraction.
+
 The embedded JAR and artifacts are ignored by git. They are compiled directly into the EXE and are not runtime sidecars.
 
 Embedded inputs are Brotli-compressed at build time when that makes them smaller. A stored (uncompressed ZIP) mcREPL JAR gives the outer compressor the best result; already-compressed `.mcrepl` bundles keep the Brotli layer only when it still saves space. Extraction verifies the original size and SHA-256 before the files are used.
@@ -45,7 +47,7 @@ Embedded inputs are Brotli-compressed at build time when that makes them smaller
 - Each launch toggles the bundled REPLs: absent REPLs are installed and installed REPLs are uninstalled.
 - Diagnostics are hidden until expanded. Child processes have hidden windows and captured output; the latest result is also written to `%LOCALAPPDATA%\mcREPL\apps\last-run.log`.
 
-Files are hash-verified and atomically installed under `%LOCALAPPDATA%\mcREPL\apps\<128-bit-content-hash>`. The compact content address avoids legacy Java 8 attach-option truncation while retaining stable cache identity. Successful attachment state is keyed by exact PID, Windows process creation time, and JAR SHA-256 under `.attach-state`, preventing PID-reuse mistakes and repeat attachment pauses. A stale remembered attachment gets one attach-and-run retry.
+Files are hash-verified and atomically installed under `%LOCALAPPDATA%\mcREPL\apps\<128-bit-content-hash>`. The compact content address avoids legacy Java 8 attach-option truncation while retaining stable cache identity. Successful attachment state is keyed by exact PID, Windows process creation time, and JAR SHA-256 under `.attach-state`, preventing PID-reuse mistakes and repeat attachment pauses. Remembered attachment is checked with a read-only status request before toggling; a stale endpoint is reattached before any module is submitted. A failed toggle is never replayed except when the CLI explicitly reports that target preparation is still waiting for Minecraft startup.
 
 Discovery uses Toolhelp process enumeration, process image paths, native command-line querying, parent launcher paths, and visible window titles. Strong client/server signatures dominate scoring; Minecraft titles are fallback evidence. Known Gradle and IDE JVM signatures are rejected. Only a selected process whose token matches the current user is invoked.
 

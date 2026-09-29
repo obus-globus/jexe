@@ -1,3 +1,6 @@
+#[path = "src/names.rs"]
+mod names;
+
 use brotli::CompressorWriter;
 use sha2::{Digest, Sha256};
 use std::{
@@ -51,6 +54,14 @@ fn main() {
         );
         println!("cargo:rerun-if-changed={}", path.display());
     }
+
+    let names: Vec<_> = std::iter::once(&jar)
+        .chain(artifacts.iter())
+        .map(|path| path.file_name().unwrap().to_string_lossy())
+        .collect();
+    names::validate(names.iter().map(|name| name.as_ref()))
+        .unwrap_or_else(|message| panic!("{message}"));
+    println!("cargo:rerun-if-changed=src/names.rs");
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut source = String::from("pub static JAR: Embedded = ");

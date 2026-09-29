@@ -8,6 +8,8 @@ use std::{
 };
 
 pub fn install(root: &Path, _product: &str, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
+    crate::names::validate(entries.iter().map(|entry| entry.name))
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let combined: [u8; 32] = {
         let mut h = Sha256::new();
         for e in entries {
@@ -99,6 +101,35 @@ fn atomic_replace(temp: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_colliding_names_before_creating_files() {
+        let root =
+            std::env::temp_dir().join(format!("mcrepl-collision-test-{}", std::process::id()));
+        assert!(!root.exists());
+        for other in ["shared.mcrepl", "SHARED.mcrepl"] {
+            let entries = [
+                Embedded {
+                    name: "shared.mcrepl",
+                    hash: Sha256::digest(b"first").into(),
+                    payload: b"first",
+                    original_size: 5,
+                    compressed: false,
+                },
+                Embedded {
+                    name: other,
+                    hash: Sha256::digest(b"second").into(),
+                    payload: b"second",
+                    original_size: 6,
+                    compressed: false,
+                },
+            ];
+            let error = install(&root, "Test", &entries).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains("duplicate embedded filename"));
+            assert!(!root.exists());
+        }
+    }
+
     #[test]
     fn repairs_corrupt_cached_content() {
         let root = std::env::temp_dir().join(format!("mcrepl-cache-test-{}", std::process::id()));

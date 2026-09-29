@@ -2,6 +2,7 @@ pub mod cache;
 pub mod classify;
 pub mod command;
 pub mod identity;
+mod names;
 
 #[derive(Clone, Copy)]
 pub struct Embedded {

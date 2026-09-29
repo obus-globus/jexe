@@ -627,8 +627,17 @@ where
         .join(".attach-state");
     fs::create_dir_all(&state_dir).map_err(|e| format!("Attachment state: {e}"))?;
     let state = state_dir.join(format!("attached-{}", candidate.identity.key(&JAR.hash)));
-    let mut retry_stale_attachment = state.exists();
-    if !retry_stale_attachment {
+    // Probe before any mutation. Never use a failed toggle to diagnose attachment.
+    let attached = state.exists()
+        && invoke(
+            &candidate.java,
+            &command::info_args(jar, candidate.identity.pid),
+            &target_temp,
+        )
+        .is_ok();
+    if !attached {
+        let _ = fs::remove_file(&state);
+        validate_identity(&candidate).map_err(|e| format!("Game exited: {e}"))?;
         let output = invoke(
             &candidate.java,
             &command::attach_args(jar, candidate.identity.pid),
@@ -645,50 +654,28 @@ where
             index as u32 + 2,
             total,
         );
-        loop {
-            validate_identity(&candidate).map_err(|e| format!("Game exited: {e}"))?;
-            let failure = match invoke(
-                &candidate.java,
-                &command::toggle_args(jar, candidate.identity.pid, artifact),
-                &target_temp,
-            ) {
-                Ok(output) => {
-                    diagnostics.push(format!("run {}: {output}", artifact.display()));
-                    retry_stale_attachment = false;
-                    break;
-                }
-                Err(failure) if is_target_not_ready(&failure) => {
-                    report(
-                        "Waiting for Minecraft to finish starting…".into(),
-                        index as u32 + 2,
-                        total,
-                    );
-                    thread::sleep(std::time::Duration::from_millis(1_500));
-                    report(
-                        format!("Running module {} of {}…", index + 1, ARTIFACTS.len()),
-                        index as u32 + 2,
-                        total,
-                    );
-                    continue;
-                }
-                Err(failure) => failure,
-            };
-            if !retry_stale_attachment {
-                return Err(format!("Run failed: {failure}"));
-            }
-            retry_stale_attachment = false;
-            let _ = fs::remove_file(&state);
-            validate_identity(&candidate)
-                .map_err(|e| format!("Run failed ({failure}); process is stale: {e}"))?;
-            let attached = invoke(
-                &candidate.java,
-                &command::attach_args(jar, candidate.identity.pid),
-                &target_temp,
-            )
-            .map_err(|e| format!("Reattach after stale discovery failed: {e}"))?;
-            diagnostics.push(format!("reattach: {attached}"));
-            fs::write(&state, b"attached").map_err(|e| e.to_string())?;
-        }
+        let output = command::run_when_ready(
+            || {
+                validate_identity(&candidate)
+                    .map_err(|e| command::InvocationError::message(format!("Game exited: {e}")))?;
+                invoke(
+                    &candidate.java,
+                    &command::toggle_args(jar, candidate.identity.pid, artifact),
+                    &target_temp,
+                )
+            },
+            || {
+                report(
+                    "Waiting for Minecraft to finish starting…".into(),
+                    index as u32 + 2,
+                    total,
+                );
+                thread::sleep(std::time::Duration::from_millis(1_500));
+                Ok(())
+            },
+        )
+        .map_err(|failure| format!("Run failed: {failure}"))?;
+        diagnostics.push(format!("run {}: {output}", artifact.display()));
         report(
             format!("Finished module {} of {}.", index + 1, ARTIFACTS.len()),
             index as u32 + 3,
@@ -703,11 +690,11 @@ where
     ))
 }
 
-fn is_target_not_ready(failure: &str) -> bool {
-    failure.contains("target-not-ready")
-}
-
-fn invoke(java: &Path, args: &[OsString], target_temp: &Path) -> Result<String, String> {
+fn invoke(
+    java: &Path,
+    args: &[OsString],
+    target_temp: &Path,
+) -> Result<String, command::InvocationError> {
     let out = Command::new(java)
         .args(args)
         .env("TEMP", target_temp)
@@ -718,7 +705,7 @@ fn invoke(java: &Path, args: &[OsString], target_temp: &Path) -> Result<String, 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("{}: {e}", java.display()))?;
+        .map_err(|e| command::InvocationError::message(format!("{}: {e}", java.display())))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
@@ -728,27 +715,11 @@ fn invoke(java: &Path, args: &[OsString], target_temp: &Path) -> Result<String, 
             stdout
         })
     } else {
-        Err(format!(
-            "exit {:?}; stdout: {}; stderr: {}",
+        Err(command::InvocationError::process(
             out.status.code(),
-            stdout,
-            stderr
+            &stdout,
+            &stderr,
         ))
-    }
-}
-
-#[cfg(test)]
-mod startup_tests {
-    use super::is_target_not_ready;
-
-    #[test]
-    fn recognizes_only_the_stable_target_readiness_marker() {
-        assert!(is_target_not_ready(
-            "IllegalStateException: target-not-ready after 30000ms"
-        ));
-        assert!(!is_target_not_ready(
-            "bundle has no variant for vanilla/unknown"
-        ));
     }
 }
 
