@@ -62,6 +62,7 @@ struct Candidate {
 struct App {
     candidates: Vec<Candidate>,
     running: bool,
+    close_requested: bool,
     diagnostics: String,
     picker: bool,
     details: bool,
@@ -76,6 +77,18 @@ static UI_FONT: AtomicUsize = AtomicUsize::new(0);
 pub fn run() {
     APP.set(Mutex::new(App::default())).ok();
     unsafe {
+        // One launcher at a time: a second launch brings the running one to the front.
+        let lock = wide("Local\\mcrepl-jexe-launcher");
+        let _instance = CreateMutexW(null(), 1, lock.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let class = wide("McReplLauncherWindow");
+            let existing = FindWindowW(class.as_ptr(), null());
+            if !existing.is_null() {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            }
+            return;
+        }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let background = CreateSolidBrush(rgb(25, 27, 31));
         BACKGROUND_BRUSH.set(background as usize).ok();
@@ -96,7 +109,7 @@ pub fn run() {
             0,
             class.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             scale_for_dpi(CLIENT_WIDTH, GetDpiForSystem()),
@@ -250,9 +263,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut app = APP.get().unwrap().lock().unwrap();
             app.status = status.into();
             app.diagnostics = detail.clone();
-            app.progress_position = ARTIFACTS.len() as u32 + 2;
+            app.progress_position = if succeeded { ARTIFACTS.len() as u32 + 2 } else { 0 };
             app.progress_total = ARTIFACTS.len() as u32 + 2;
+            let has_candidates = !app.candidates.is_empty();
+            let close_requested = app.close_requested;
             drop(app);
+            if close_requested {
+                DestroyWindow(hwnd);
+                return 0;
+            }
             set_diagnostics(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
             InvalidateRect(hwnd, null(), 0);
@@ -261,10 +280,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetTimer(hwnd, TIMER_CLOSE, 1000, None);
             } else {
                 // Offer Run again, also when the single match was started automatically.
-                APP.get().unwrap().lock().unwrap().picker = true;
-                ShowWindow(GetDlgItem(hwnd, IDC_LIST), SW_SHOW);
-                ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
-                resize_window(hwnd);
+                if has_candidates {
+                    APP.get().unwrap().lock().unwrap().picker = true;
+                    ShowWindow(GetDlgItem(hwnd, IDC_LIST), SW_SHOW);
+                    ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
+                    resize_window(hwnd);
+                }
                 SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             }
             0
@@ -340,7 +361,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             *BACKGROUND_BRUSH.get().unwrap() as _
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            // A run in progress finishes (or reverts) first; WM_WORK_DONE then closes the window.
+            let mut app = APP.get().unwrap().lock().unwrap();
+            if app.running {
+                app.close_requested = true;
+                app.status = "Closing after the current run…".into();
+                drop(app);
+                InvalidateRect(hwnd, null(), 0);
+            } else {
+                drop(app);
+                DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
@@ -629,8 +660,10 @@ where
         .join("apps")
         .join(".attach-state");
     fs::create_dir_all(&state_dir).map_err(|e| format!("Attachment state: {e}"))?;
+    prune_attach_state(&state_dir);
     let state = state_dir.join(format!("attached-{}", candidate.identity.key(&JAR.hash)));
-    // Probe before any mutation. Never use a failed toggle to diagnose attachment.
+    // Attachment is judged by a read-only probe before any change; toggle results are for toggles.
+    validate_identity(&candidate).map_err(|e| format!("Game exited: {e}"))?;
     let attached = state.exists()
         && invoke(
             &candidate.java,
@@ -658,9 +691,8 @@ where
             &target_temp,
         )
     };
-    // Resident modules toggled so far; a later failure toggles them back so a
-    // launch either applies every module or leaves the game as it found it.
-    let mut toggled: Vec<&Path> = Vec::new();
+    // Resident modules changed so far and how; a later failure reverts each of them.
+    let mut changed: Vec<(&Path, command::ResidentChange)> = Vec::new();
     for (index, artifact) in paths[1..].iter().enumerate() {
         report(
             format!("Running module {} of {}…", index + 1, ARTIFACTS.len()),
@@ -687,8 +719,17 @@ where
             Ok(output) => output,
             Err(failure) => {
                 let mut message = format!("Run failed: {failure}");
-                for done in toggled.iter().rev() {
-                    match toggle(done) {
+                for (done, change) in changed.iter().rev() {
+                    let reverted = validate_identity(&candidate)
+                        .map_err(command::InvocationError::message)
+                        .and_then(|()| {
+                            invoke(
+                                &candidate.java,
+                                &command::revert_args(jar, candidate.identity.pid, done, *change),
+                                &target_temp,
+                            )
+                        });
+                    match reverted {
                         Ok(_) => message.push_str(&format!("\nReverted {}", done.display())),
                         Err(e) => message
                             .push_str(&format!("\nCould not revert {}: {e}", done.display())),
@@ -697,8 +738,8 @@ where
                 return Err(message);
             }
         };
-        if command::changed_resident_state(&output) {
-            toggled.push(artifact);
+        if let Some(change) = command::resident_change(&output) {
+            changed.push((artifact, change));
         }
         diagnostics.push(format!("run {}: {output}", artifact.display()));
         report(
@@ -713,6 +754,26 @@ where
         ARTIFACTS.len(),
         diagnostics.join("\n")
     ))
+}
+
+/// Removes records of attachments to processes that have exited (or whose PID was reused).
+fn prune_attach_state(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mut parts = name.strip_prefix("attached-").unwrap_or("").splitn(3, '-');
+        let pid = parts.next().and_then(|pid| pid.parse::<u32>().ok());
+        let creation = parts.next().and_then(|time| u64::from_str_radix(time, 16).ok());
+        let (Some(pid), Some(creation)) = (pid, creation) else {
+            continue;
+        };
+        let alive = query_process(pid).is_some_and(|p| p.identity.creation_time == creation);
+        if !alive {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn invoke(

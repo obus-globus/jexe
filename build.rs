@@ -99,7 +99,7 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
         .map(|part| part.parse::<u16>().unwrap_or(0));
     let numeric = [0; 4].map(|_| parts.next().unwrap_or(0));
     let numeric = format!("{},{},{},{}", numeric[0], numeric[1], numeric[2], numeric[3]);
-    let mut rc = String::new();
+    let mut rc = String::from("#pragma code_page(65001)\n");
     rc.push_str(&format!("1 ICON \"{}\"\n", escape(&icon.to_string_lossy())));
     let manifest_path = out.join("app.manifest");
     fs::write(
@@ -150,7 +150,7 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
 }
 
 /// `rc.exe` from PATH when present (a Developer prompt), else from the newest installed
-/// Windows 10/11 SDK, which plain shells do not put on PATH.
+/// Windows 10/11 SDK, which covers plain shells.
 fn resource_compiler() -> PathBuf {
     let on_path = env::var_os("PATH")
         .is_some_and(|path| env::split_paths(&path).any(|dir| dir.join("rc.exe").is_file()));

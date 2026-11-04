@@ -3,6 +3,5 @@
 /inputs/
 *.jar
 *.mcrepl
-/.agents/
 /.idea/
 /.vscode/

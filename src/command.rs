@@ -76,10 +76,38 @@ pub fn toggle_args(jar: &Path, pid: u32, artifact: &Path) -> Vec<OsString> {
     ]
 }
 
-/// Whether a `toggle` result installed or uninstalled a resident REPL, as opposed to running a
-/// one-shot REPL, which leaves nothing installed to toggle back.
-pub fn changed_resident_state(output: &str) -> bool {
-    output.contains("\"installed\":true") || output.contains("\"status\":\"uninstalled\"")
+/// How a `toggle` changed a resident REPL. A one-shot REPL leaves nothing installed and
+/// reports neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidentChange {
+    Installed,
+    Uninstalled,
+}
+
+pub fn resident_change(output: &str) -> Option<ResidentChange> {
+    if output.contains("\"status\":\"uninstalled\"") {
+        Some(ResidentChange::Uninstalled)
+    } else if output.contains("\"installed\":true") {
+        Some(ResidentChange::Installed)
+    } else {
+        None
+    }
+}
+
+/// The command that undoes `change` for `artifact`: an explicit `uninstall` or `run`, so a
+/// revert moves the REPL in a known direction whatever state it is in by then.
+pub fn revert_args(jar: &Path, pid: u32, artifact: &Path, change: ResidentChange) -> Vec<OsString> {
+    let command = match change {
+        ResidentChange::Installed => "uninstall",
+        ResidentChange::Uninstalled => "run",
+    };
+    vec![
+        "-jar".into(),
+        jar.as_os_str().into(),
+        command.into(),
+        pid.to_string().into(),
+        artifact.as_os_str().into(),
+    ]
 }
 
 #[cfg(test)]
@@ -88,9 +116,27 @@ mod tests {
 
     #[test]
     fn distinguishes_resident_toggles_from_one_shot_runs() {
-        assert!(changed_resident_state(r#"{"ok":true,"result":"on","installed":true}"#));
-        assert!(changed_resident_state(r#"{"ok":true,"status":"uninstalled","identity":"Fullbright"}"#));
-        assert!(!changed_resident_state(r#"{"ok":true,"result":"saved","installed":false}"#));
+        assert_eq!(
+            resident_change(r#"{"ok":true,"result":"on","installed":true}"#),
+            Some(ResidentChange::Installed)
+        );
+        assert_eq!(
+            resident_change(r#"{"ok":true,"status":"uninstalled","identity":"Fullbright"}"#),
+            Some(ResidentChange::Uninstalled)
+        );
+        assert_eq!(resident_change(r#"{"ok":true,"result":"saved","installed":false}"#), None);
+        assert_eq!(
+            resident_change(r#"{"ok":true,"result":"{\"installed\":true}","installed":false}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn reverts_in_an_explicit_direction() {
+        let (j, a) = (Path::new("mcrepl.jar"), Path::new("a.mcrepl"));
+        assert_eq!(revert_args(j, 17, a, ResidentChange::Installed)[2], "uninstall");
+        assert_eq!(revert_args(j, 17, a, ResidentChange::Uninstalled)[2], "run");
+        assert_eq!(revert_args(j, 17, a, ResidentChange::Installed)[4], "a.mcrepl");
     }
     #[test]
     fn never_replays_execution_or_transport_failures() {

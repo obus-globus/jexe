@@ -5,6 +5,8 @@ edition = "2021"
 rust-version = "1.82"
 description = "Windows launcher that embeds mcREPL and .mcrepl bundles and runs them in a running Minecraft"
 license = "MIT"
+readme = "README.md"
+publish = false
 build = "build.rs"
 
 [dependencies]

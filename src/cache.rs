@@ -18,10 +18,7 @@ pub fn install(root: &Path, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
         }
         h.finalize().into()
     };
-    // Keep the agent JAR path compact. Legacy HotSpot attach transports the
-    // agent path and options together through a size-constrained native command.
-    // A 128-bit content address remains collision-resistant while avoiding
-    // option truncation on old Minecraft Java 8 runtimes.
+    // A 128-bit content address names the directory: identical embedded files share it.
     let dir = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
     fs::create_dir_all(&dir)?;
     entries.iter().map(|e| repair(&dir, e)).collect()
@@ -152,8 +149,9 @@ mod tests {
     }
 
     #[test]
-    fn uses_compact_content_address_for_legacy_attach() {
-        let root = Path::new(r"C:\Users\Player\AppData\Local");
+    fn installs_under_a_content_addressed_directory() {
+        let root = std::env::temp_dir().join(format!("mcrepl-address-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         let data = b"jar";
         let e = Embedded {
             name: "mcrepl.jar",
@@ -168,7 +166,10 @@ mod tests {
             h.update(e.name.as_bytes());
             h.finalize().into()
         };
+        let installed = install(&root, &[e]).unwrap().remove(0);
         let expected = root.join("mcREPL").join("apps").join(hex(&combined[..16]));
+        assert_eq!(installed, expected.join("mcrepl.jar"));
         assert_eq!(expected.file_name().unwrap().to_string_lossy().len(), 32);
+        fs::remove_dir_all(root).unwrap();
     }
 }
