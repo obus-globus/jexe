@@ -112,20 +112,6 @@ before attaching, before each toggle, and before each revert.
 **Retrying.** A toggle is retried only when the mcREPL CLI reports that the game is still
 starting. Child processes run with hidden windows and captured output.
 
-## Tests
-
-```powershell
-cargo test
-```
-
-The tests cover process classification (a client and a headless server match; a Gradle daemon and
-unrelated Java do not; a Minecraft window title alone is enough), PID-reuse identity keys,
-duplicate-name rejection before any file is created, repair of corrupted cache content,
-installation under the content-addressed directory, the exact argument vectors for `attach`,
-`info`, and `toggle` with Unicode and spaces in paths, telling resident installs and uninstalls
-apart from one-shot runs, reverting with an explicit `uninstall` or `run`, retrying only on the
-CLI's not-ready report, and extraction of the embedded payloads to their original hashes.
-
 ## License
 
 jexe is MIT licensed; see `LICENSE`. The embedded `mcrepl.jar` is MIT and contains ASM
