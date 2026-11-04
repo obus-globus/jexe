@@ -1,6 +1,8 @@
 /target/
 /dist/
-/*.jar
-/*.mcrepl
+/inputs/
+*.jar
+*.mcrepl
+/.agents/
 /.idea/
 /.vscode/

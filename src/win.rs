@@ -38,6 +38,7 @@ const WM_WORK_DONE: u32 = WM_APP + 1;
 const WM_PROGRESS: u32 = WM_APP + 2;
 const IDC_LIST: i32 = 101;
 const IDC_RUN: i32 = 102;
+const IDC_DETAILS: i32 = 104;
 const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
 const CLIENT_WIDTH: i32 = 430;
 const COMPACT_HEIGHT: i32 = 62;
@@ -167,11 +168,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 scale(hwnd, 76),
                 scale(hwnd, 402),
                 scale(hwnd, 124),
-                104,
+                IDC_DETAILS,
                 font,
             );
             let dark = wide("DarkMode_Explorer");
-            SetWindowTheme(GetDlgItem(hwnd, 104), dark.as_ptr(), null());
+            SetWindowTheme(GetDlgItem(hwnd, IDC_DETAILS), dark.as_ptr(), null());
             resize_window(hwnd);
             SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             discover_and_update(hwnd);
@@ -224,7 +225,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 let shown = app.details;
                 drop(app);
-                ShowWindow(GetDlgItem(hwnd, 104), if shown { SW_SHOW } else { SW_HIDE });
+                ShowWindow(GetDlgItem(hwnd, IDC_DETAILS), if shown { SW_SHOW } else { SW_HIDE });
                 resize_window(hwnd);
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -252,13 +253,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.progress_position = ARTIFACTS.len() as u32 + 2;
             app.progress_total = ARTIFACTS.len() as u32 + 2;
             drop(app);
-            append_diag(hwnd, &detail);
+            set_diagnostics(hwnd, &detail);
             APP.get().unwrap().lock().unwrap().running = false;
             InvalidateRect(hwnd, null(), 0);
             if succeeded {
                 KillTimer(hwnd, TIMER_DISCOVER);
                 SetTimer(hwnd, TIMER_CLOSE, 1000, None);
             } else {
+                // Offer Run again, also when the single match was started automatically.
+                APP.get().unwrap().lock().unwrap().picker = true;
+                ShowWindow(GetDlgItem(hwnd, IDC_LIST), SW_SHOW);
+                ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
+                resize_window(hwnd);
                 SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
             }
             0
@@ -380,11 +386,8 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
     let w = wide(text);
     SetWindowTextW(hwnd, w.as_ptr());
 }
-unsafe fn append_diag(hwnd: HWND, text: &str) {
-    set_diagnostics(hwnd, text);
-}
 unsafe fn set_diagnostics(hwnd: HWND, text: &str) {
-    set_text(GetDlgItem(hwnd, 104), &text.replace('\n', "\r\n"));
+    set_text(GetDlgItem(hwnd, IDC_DETAILS), &text.replace('\n', "\r\n"));
 }
 
 unsafe fn resize_window(hwnd: HWND) {
@@ -430,7 +433,7 @@ unsafe fn layout_controls(hwnd: HWND) {
     };
     drop(app);
     let font = UI_FONT.load(Ordering::Relaxed);
-    for id in [IDC_LIST, IDC_RUN, 104] {
+    for id in [IDC_LIST, IDC_RUN, IDC_DETAILS] {
         SendMessageW(GetDlgItem(hwnd, id), WM_SETFONT, font, 1);
     }
     MoveWindow(
@@ -450,7 +453,7 @@ unsafe fn layout_controls(hwnd: HWND) {
         1,
     );
     MoveWindow(
-        GetDlgItem(hwnd, 104),
+        GetDlgItem(hwnd, IDC_DETAILS),
         scale(hwnd, 14),
         scale(hwnd, base + 8),
         scale(hwnd, 402),
@@ -618,7 +621,7 @@ where
     entries.push(JAR);
     entries.extend_from_slice(ARTIFACTS);
     let paths =
-        cache::install(Path::new(&local), PRODUCT, &entries).map_err(|e| format!("Cache: {e}"))?;
+        cache::install(Path::new(&local), &entries).map_err(|e| format!("Cache: {e}"))?;
     report("Injecting mcREPL…".into(), 1, total);
     let jar = &paths[0];
     let state_dir = Path::new(&local)
@@ -648,21 +651,27 @@ where
         fs::write(&state, b"attached").map_err(|e| e.to_string())?;
     }
     report("mcREPL ready.".into(), 2, total);
+    let toggle = |artifact: &Path| {
+        invoke(
+            &candidate.java,
+            &command::toggle_args(jar, candidate.identity.pid, artifact),
+            &target_temp,
+        )
+    };
+    // Resident modules toggled so far; a later failure toggles them back so a
+    // launch either applies every module or leaves the game as it found it.
+    let mut toggled: Vec<&Path> = Vec::new();
     for (index, artifact) in paths[1..].iter().enumerate() {
         report(
             format!("Running module {} of {}…", index + 1, ARTIFACTS.len()),
             index as u32 + 2,
             total,
         );
-        let output = command::run_when_ready(
+        let outcome = command::run_when_ready(
             || {
                 validate_identity(&candidate)
                     .map_err(|e| command::InvocationError::message(format!("Game exited: {e}")))?;
-                invoke(
-                    &candidate.java,
-                    &command::toggle_args(jar, candidate.identity.pid, artifact),
-                    &target_temp,
-                )
+                toggle(artifact)
             },
             || {
                 report(
@@ -673,8 +682,24 @@ where
                 thread::sleep(std::time::Duration::from_millis(1_500));
                 Ok(())
             },
-        )
-        .map_err(|failure| format!("Run failed: {failure}"))?;
+        );
+        let output = match outcome {
+            Ok(output) => output,
+            Err(failure) => {
+                let mut message = format!("Run failed: {failure}");
+                for done in toggled.iter().rev() {
+                    match toggle(done) {
+                        Ok(_) => message.push_str(&format!("\nReverted {}", done.display())),
+                        Err(e) => message
+                            .push_str(&format!("\nCould not revert {}: {e}", done.display())),
+                    }
+                }
+                return Err(message);
+            }
+        };
+        if command::changed_resident_state(&output) {
+            toggled.push(artifact);
+        }
         diagnostics.push(format!("run {}: {output}", artifact.display()));
         report(
             format!("Finished module {} of {}.", index + 1, ARTIFACTS.len()),

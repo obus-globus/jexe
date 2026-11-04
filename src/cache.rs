@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn install(root: &Path, _product: &str, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
+pub fn install(root: &Path, entries: &[Embedded]) -> io::Result<Vec<PathBuf>> {
     crate::names::validate(entries.iter().map(|entry| entry.name))
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let combined: [u8; 32] = {
@@ -123,7 +123,7 @@ mod tests {
                     compressed: false,
                 },
             ];
-            let error = install(&root, "Test", &entries).unwrap_err();
+            let error = install(&root, &entries).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
             assert!(error.to_string().contains("duplicate embedded filename"));
             assert!(!root.exists());
@@ -142,10 +142,10 @@ mod tests {
             original_size: data.len(),
             compressed: false,
         };
-        let p = install(&root, "Test", &[e]).unwrap().remove(0);
+        let p = install(&root, &[e]).unwrap().remove(0);
         fs::write(&p, b"bad").unwrap();
         assert_eq!(
-            fs::read(install(&root, "Test", &[e]).unwrap().remove(0)).unwrap(),
+            fs::read(install(&root, &[e]).unwrap().remove(0)).unwrap(),
             data
         );
         fs::remove_dir_all(root).unwrap();

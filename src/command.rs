@@ -76,9 +76,22 @@ pub fn toggle_args(jar: &Path, pid: u32, artifact: &Path) -> Vec<OsString> {
     ]
 }
 
+/// Whether a `toggle` result installed or uninstalled a resident REPL, as opposed to running a
+/// one-shot REPL, which leaves nothing installed to toggle back.
+pub fn changed_resident_state(output: &str) -> bool {
+    output.contains("\"installed\":true") || output.contains("\"status\":\"uninstalled\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_resident_toggles_from_one_shot_runs() {
+        assert!(changed_resident_state(r#"{"ok":true,"result":"on","installed":true}"#));
+        assert!(changed_resident_state(r#"{"ok":true,"status":"uninstalled","identity":"Fullbright"}"#));
+        assert!(!changed_resident_state(r#"{"ok":true,"result":"saved","installed":false}"#));
+    }
     #[test]
     fn never_replays_execution_or_transport_failures() {
         let messages = [

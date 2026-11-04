@@ -17,19 +17,22 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MCREPL_ICON");
 
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let inputs = root.join("inputs");
     let jar = resolve(
         &root,
         env::var_os("MCREPL_JAR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| "mcrepl.jar".into()),
+            .unwrap_or_else(|| inputs.join("mcrepl.jar")),
     );
     let artifacts = match env::var_os("MCREPL_ARTIFACTS") {
         Some(value) => env::split_paths(&value)
             .map(|p| resolve(&root, p))
             .collect::<Vec<_>>(),
         None => {
-            let mut found = fs::read_dir(&root)
-                .expect("read project directory")
+            // Watching the directory reruns discovery when a bundle is added or removed.
+            println!("cargo:rerun-if-changed={}", inputs.display());
+            let mut found = fs::read_dir(&inputs)
+                .expect("read inputs directory")
                 .filter_map(Result::ok)
                 .map(|e| e.path())
                 .filter(|p| {
@@ -88,7 +91,14 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
     );
     assert!(icon.is_file(), "icon not found: {}", icon.display());
     println!("cargo:rerun-if-changed={}", icon.display());
-    let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    // Resource-script strings escape backslashes as \\ and quotes by doubling them.
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\"\"");
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|part| part.parse::<u16>().unwrap_or(0));
+    let numeric = [0; 4].map(|_| parts.next().unwrap_or(0));
+    let numeric = format!("{},{},{},{}", numeric[0], numeric[1], numeric[2], numeric[3]);
     let mut rc = String::new();
     rc.push_str(&format!("1 ICON \"{}\"\n", escape(&icon.to_string_lossy())));
     let manifest_path = out.join("app.manifest");
@@ -110,13 +120,13 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
         escape(&manifest_path.to_string_lossy())
     ));
     rc.push_str(&format!(
-        "1 VERSIONINFO\nFILEVERSION 0,1,0,0\nPRODUCTVERSION 0,1,0,0\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904b0\"\n  BEGIN\n   VALUE \"FileDescription\", \"{}\\0\"\n   VALUE \"ProductName\", \"{}\\0\"\n   VALUE \"OriginalFilename\", \"mcrepl-jexe.exe\\0\"\n  END\n END\n BLOCK \"VarFileInfo\" BEGIN VALUE \"Translation\", 0x409, 1200 END\nEND\n",
+        "1 VERSIONINFO\nFILEVERSION {numeric}\nPRODUCTVERSION {numeric}\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904b0\"\n  BEGIN\n   VALUE \"FileDescription\", \"{}\\0\"\n   VALUE \"ProductName\", \"{}\\0\"\n   VALUE \"FileVersion\", \"{version}\\0\"\n   VALUE \"ProductVersion\", \"{version}\\0\"\n   VALUE \"OriginalFilename\", \"mcrepl-jexe.exe\\0\"\n  END\n END\n BLOCK \"VarFileInfo\" BEGIN VALUE \"Translation\", 0x409, 1200 END\nEND\n",
         escape(product), escape(product)
     ));
     let rc_path = out.join("app.rc");
     let res_path = out.join("app.res");
     fs::write(&rc_path, rc).unwrap();
-    let compiled = Command::new("rc.exe")
+    let compiled = Command::new(resource_compiler())
         .arg("/nologo")
         .arg(format!("/fo{}", res_path.display()))
         .arg(&rc_path)
@@ -137,6 +147,41 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
     } else {
         println!("cargo:warning=No Windows resource compiler found; EXE metadata/icon omitted");
     }
+}
+
+/// `rc.exe` from PATH when present (a Developer prompt), else from the newest installed
+/// Windows 10/11 SDK, which plain shells do not put on PATH.
+fn resource_compiler() -> PathBuf {
+    let on_path = env::var_os("PATH")
+        .is_some_and(|path| env::split_paths(&path).any(|dir| dir.join("rc.exe").is_file()));
+    if on_path {
+        return "rc.exe".into();
+    }
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86") => "x86",
+        Ok("aarch64") => "arm64",
+        _ => "x64",
+    };
+    let kits = env::var_os("ProgramFiles(x86)")
+        .map(|dir| Path::new(&dir).join("Windows Kits").join("10").join("bin"));
+    let mut versions: Vec<PathBuf> = kits
+        .and_then(|bin| fs::read_dir(bin).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(arch).join("rc.exe").is_file())
+        .collect();
+    versions.sort_by_key(|dir| {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())
+            .unwrap_or_default()
+    });
+    versions
+        .pop()
+        .map(|dir| dir.join(arch).join("rc.exe"))
+        .unwrap_or_else(|| "rc.exe".into())
 }
 
 fn resolve(root: &Path, path: PathBuf) -> PathBuf {
