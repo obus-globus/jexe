@@ -1,29 +1,55 @@
-# mcREPL JEXE
+# jexe
 
-A small Windows x64 GUI launcher that embeds `mcrepl.jar` and one or more `.mcrepl` bundles. It finds a running Minecraft JVM that belongs to the current user, attaches mcREPL to it with that game's own Java executable, and toggles every bundled REPL in order. The game's Java is the only Java it uses.
+jexe turns a set of [mcREPL](https://github.com/obus-globus/mcrepl) bundles into a single Windows
+EXE. Someone who has never heard of mcREPL double-clicks it while Minecraft is running, and the
+REPLs inside it are installed into the game. Double-clicking it again takes them out.
 
-## Requirements
+The EXE embeds `mcrepl.jar` and one or more `.mcrepl` bundles. When run, it finds a Minecraft JVM
+that belongs to the current user, attaches mcREPL to it using that game's own Java, and toggles
+every bundled REPL in order. It needs no Java of its own and installs nothing.
 
-- Rust 1.82 or newer (`rust-version` in `Cargo.toml`) with the MSVC toolchain
-- The MSVC build tools and a Windows SDK
-- Windows x64
+## What the user sees
 
-## Inputs
+- **No Minecraft running:** the window says *Waiting for Minecraft…* and checks again every
+  1.5 seconds.
+- **One likely match:** it is selected and the run starts right away.
+- **Several matches:** a small list with PID, Java path, and confidence, and a Run button.
+- **Minecraft still loading:** the launcher keeps the selection and retries every 1.5 seconds
+  until the game is ready or the process exits.
+- **Success:** the window closes after one second.
+- **Failure:** the process list comes back with a Run button to retry. Diagnostics are hidden
+  behind the **i** in the status row, and the latest result is also written to
+  `%LOCALAPPDATA%\mcREPL\apps\last-run.log`.
 
-The build embeds the files in the `inputs/` directory:
+Each run toggles every bundled REPL in order: an absent REPL is installed, an installed REPL is
+uninstalled, and a one-shot REPL simply runs. If a module fails, the launcher reverts the modules
+it changed earlier in that run, most recent first, and lists each revert in the diagnostics.
+Closing the window during a run lets the run finish first. Only one launcher runs at a time; a
+second launch brings the first window to the front.
 
-- `inputs/mcrepl.jar`: the mcREPL CLI, from the [mcREPL releases](https://github.com/obus-globus/mcrepl/releases). Each release also lists the jar's SHA-256 and its license texts as assets.
-- `inputs/*.mcrepl`: one or more REPL bundles, embedded in name order. A bundle is built from a REPL source with `java -jar mcrepl.jar build Repl.java`; see the mcREPL README.
+## Building your own
 
-`cargo build` and `cargo test` both need these inputs, because the embedded files are generated at build time. The build reruns input discovery when files are added to or removed from `inputs/`. `.gitignore` excludes `/inputs/`, `*.jar` and `*.mcrepl`, so the inputs stay out of the repository.
+You need Rust 1.82 or newer with the MSVC toolchain, the MSVC build tools, and a Windows SDK, on
+Windows x64.
 
-## Build
+Put the inputs in `inputs/`:
+
+- `inputs/mcrepl.jar` from the [mcREPL releases](https://github.com/obus-globus/mcrepl/releases).
+  Each release also publishes the jar's SHA-256 and license texts.
+- `inputs/*.mcrepl`, one or more bundles, embedded in name order. A bundle comes from
+  `java -jar mcrepl.jar build Repl.java`; see the mcREPL README.
+
+Then:
 
 ```powershell
 cargo build --release
 ```
 
-Inputs can be chosen at build time without changing source:
+Both `cargo build` and `cargo test` need the inputs, because the embedded files are generated at
+build time. Adding or removing files in `inputs/` triggers a rebuild. The directory and all `.jar`
+and `.mcrepl` files are gitignored.
+
+Environment variables select inputs without touching the source:
 
 ```powershell
 $env:MCREPL_PRODUCT_NAME = "My mcREPL App"
@@ -33,50 +59,58 @@ $env:MCREPL_ICON = "assets\alternate.ico"
 cargo build --release
 ```
 
-`MCREPL_ARTIFACTS` is a `;`-separated path list; its order is execution order. Relative paths are resolved against the project root. `MCREPL_PRODUCT_NAME` sets the window title and the EXE's product name; the default is `mcREPL JEXE`. The build uses the root-level `icon.ico` by default; `MCREPL_ICON` overrides it.
+- `MCREPL_ARTIFACTS` is a `;`-separated list, and its order is the execution order. Relative
+  paths resolve against the project root. Unset it with `Remove-Item Env:MCREPL_ARTIFACTS` to go
+  back to discovering `inputs/`.
+- `MCREPL_PRODUCT_NAME` sets the window title and the EXE's product name. The default is
+  `mcREPL JEXE`.
+- `MCREPL_ICON` replaces the root-level `icon.ico`.
 
-For example, to bundle three modules in an explicit order:
+Embedded filenames must be distinct, ignoring case, even when they come from different
+directories. The build also embeds version information from `Cargo.toml` and a manifest that
+declares the EXE per-monitor DPI aware, compiled with `rc.exe` from `PATH` or the newest installed
+Windows 10/11 SDK; `windres.exe` is accepted too.
 
-```powershell
-$env:MCREPL_ARTIFACTS = "inputs\First.mcrepl;inputs\Second.mcrepl;inputs\Third.mcrepl"
-cargo build --release
-```
-
-Unset the override to return to automatic discovery: `Remove-Item Env:MCREPL_ARTIFACTS`.
-
-Embedded inputs must have distinct filenames, ignoring case, even when selected from different directories. Duplicate names are rejected before packaging or extraction.
-
-The embedded files are compiled directly into the EXE. They are Brotli-compressed at build time when that makes them smaller. A stored (uncompressed ZIP) mcREPL JAR gives the compressor the best result; already-compressed `.mcrepl` bundles keep the Brotli layer only when it still saves space. Extraction verifies the original size and SHA-256 before the files are used.
-
-### Windows resources
-
-The build embeds the icon, version information taken from the `Cargo.toml` version, and a manifest that declares the EXE per-monitor DPI aware. It compiles them with `rc.exe`, found on `PATH` or in the newest installed Windows 10/11 SDK, and also accepts `windres.exe`.
-
-### Release builds
+For an EXE you hand to others, use the release script:
 
 ```powershell
 pwsh scripts/build-release.ps1
 ```
 
-The script (PowerShell 7) runs `cargo build --release` with `--remap-path-prefix`, so the EXE records cargo's registry and the checkout as `cargo` and `jexe` instead of local absolute paths. Use it for EXEs you hand to others. Extra arguments are passed to `cargo build`.
+It runs `cargo build --release` with `--remap-path-prefix`, so the EXE records cargo's registry
+and the checkout as `cargo` and `jexe` instead of your local absolute paths. Extra arguments are
+passed through to `cargo build`.
 
-## Runtime behavior
+## How it works
 
-- No match: shows **Waiting for Minecraft…** and polls every 1.5 seconds.
-- One likely match: selects it automatically and starts the run.
-- Several matches: presents a compact native list with PID, Java path, and confidence, plus a Run button.
-- A selected JVM that is still loading Minecraft remains selected; the launcher waits 1.5 seconds and tries again until the game is ready or the process exits.
-- Each run toggles every bundled REPL in order: an absent REPL is installed, an installed REPL is uninstalled, and a one-shot REPL runs.
-- If a module fails, the launcher reverts the resident modules it changed earlier in that run, most recent first. A module it installed is uninstalled with `uninstall`; a module it uninstalled is installed again with `run`. The diagnostics list each revert.
-- After a failure, the window shows the process list and a Run button to retry.
-- After success, the window closes after one second.
-- Closing the window during a run lets the run finish first; the window then closes.
-- A second launch brings the running launcher window to the front. One launcher runs at a time.
-- Diagnostics are hidden until expanded with the **i** in the status row. Child processes have hidden windows and captured output; the latest result is also written to `%LOCALAPPDATA%\mcREPL\apps\last-run.log`.
+**Embedding.** The input files are compiled into the EXE and Brotli-compressed at build time when
+that makes them smaller. mcREPL's `mcrepl-stored.jar`, whose entries are uncompressed, gives the
+compressor the most to work with; `.mcrepl` bundles are already compressed and keep the Brotli
+layer only when it still saves space. Extraction verifies each file's size and SHA-256 before use.
 
-The embedded files are written to `%LOCALAPPDATA%\mcREPL\apps\<content-hash>`, a directory named after the embedded files' contents, so identical files share it and changed files get a new one. Each file is checked against its SHA-256 before use and rewritten when it differs; a new file replaces the old one in a single step. A successful attachment is recorded under `.attach-state`, keyed by PID, Windows process creation time, and JAR SHA-256, so a new process that receives the same PID starts fresh and an attached game is attached once. Records for processes that have exited are removed at the start of each run. A remembered attachment is checked with a read-only `info` request before toggling; a stale one is reattached before any module is submitted. A toggle is retried only when the mcREPL CLI reports that the game is still starting; the launcher then waits 1.5 seconds and tries again.
+**Extraction.** Files are written to `%LOCALAPPDATA%\mcREPL\apps\<content-hash>`, a directory
+named after the embedded files' contents, so identical files share a directory and changed files
+get a new one. A file whose hash no longer matches is rewritten, and the new file replaces the old
+one in a single step.
 
-Discovery lists running processes and reads each one's executable path, command line, parent process and visible window title. Only `java.exe` and `javaw.exe` processes are considered, and a JVM is rejected when its command line contains `org.gradle.launcher.daemon`, `gradledaemon`, `idea_rt.jar` or `org.jetbrains`. Strong client and server signatures (`net.minecraft.client.main`, `net.minecraft.server`, `minecraft_server`, `server.jar`) dominate scoring; game directory arguments, Forge, Fabric, NeoForge and ModLauncher class names, a launcher parent process, and a Minecraft window title add smaller amounts. Only processes owned by the current user are listed. The launcher confirms that the selected process still has the same PID, creation time and user before the `info` probe, before attaching, before each toggle and before each revert.
+**Finding the game.** The launcher lists running processes and reads each one's executable path,
+command line, parent process, and visible window title. Only `java.exe` and `javaw.exe` owned by
+the current user are considered. A JVM whose command line mentions `org.gradle.launcher.daemon`,
+`gradledaemon`, `idea_rt.jar`, or `org.jetbrains` is rejected. Strong signatures such as
+`net.minecraft.client.main`, `net.minecraft.server`, `minecraft_server`, and `server.jar` dominate
+the score; a game directory argument, Forge, Fabric, NeoForge, or ModLauncher class names, a
+launcher parent process, and a Minecraft window title add smaller amounts.
+
+**Attaching once.** A successful attachment is recorded under `.attach-state`, keyed by PID,
+process creation time, and jar SHA-256. A new process that reuses an old PID therefore starts
+fresh, and an attached game is attached only once. Records for exited processes are dropped at the
+start of each run. A remembered attachment is checked with a read-only `info` request before
+toggling, and a stale one is reattached before any module is submitted. The launcher confirms that
+the selected process still has the same PID, creation time, and user before the `info` probe,
+before attaching, before each toggle, and before each revert.
+
+**Retrying.** A toggle is retried only when the mcREPL CLI reports that the game is still
+starting. Child processes run with hidden windows and captured output.
 
 ## Tests
 
@@ -84,8 +118,18 @@ Discovery lists running processes and reads each one's executable path, command 
 cargo test
 ```
 
-The tests cover process classification (a client and a headless server match; a Gradle daemon and unrelated Java do not; a Minecraft window title alone is enough), PID-reuse identity keys, duplicate-name rejection before any file is created, repair of corrupted cache content, installation under the content-addressed directory, the exact argument vectors for `attach`, `info` and `toggle` with Unicode and spaces in paths, telling resident installs and uninstalls apart from one-shot runs, reverting with an explicit `uninstall` or `run`, retrying only on the CLI's not-ready report, and extraction of the embedded payloads to their original hashes.
+The tests cover process classification (a client and a headless server match; a Gradle daemon and
+unrelated Java do not; a Minecraft window title alone is enough), PID-reuse identity keys,
+duplicate-name rejection before any file is created, repair of corrupted cache content,
+installation under the content-addressed directory, the exact argument vectors for `attach`,
+`info`, and `toggle` with Unicode and spaces in paths, telling resident installs and uninstalls
+apart from one-shot runs, reverting with an explicit `uninstall` or `run`, retrying only on the
+CLI's not-ready report, and extraction of the embedded payloads to their original hashes.
 
 ## License
 
-jexe is licensed under the MIT License; see `LICENSE`. The embedded `mcrepl.jar` is MIT and contains ASM (BSD-3-Clause) and jattach (Apache-2.0); their license texts are available as mcREPL release assets. A built EXE also contains Rust crates under MIT, Apache-2.0 and BSD-3-Clause, among them `brotli-decompressor`, `alloc-no-stdlib`, `alloc-stdlib` and `sha2`; `Cargo.lock` lists them all. Anyone distributing built EXEs passes these license notices along.
+jexe is MIT licensed; see `LICENSE`. The embedded `mcrepl.jar` is MIT and contains ASM
+(BSD-3-Clause) and jattach (Apache-2.0); their license texts are published as mcREPL release
+assets. A built EXE also contains Rust crates under MIT, Apache-2.0, and BSD-3-Clause, among them
+`brotli-decompressor`, `alloc-no-stdlib`, `alloc-stdlib`, and `sha2`; `Cargo.lock` lists them all.
+Anyone distributing built EXEs passes these notices along.
