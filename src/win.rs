@@ -34,6 +34,7 @@ use windows_sys::Win32::{
 const PRODUCT: &str = env!("MCREPL_PRODUCT_NAME");
 const TIMER_DISCOVER: usize = 1;
 const TIMER_CLOSE: usize = 2;
+const DISCOVER_INTERVAL_MS: u32 = 1500;
 const WM_WORK_DONE: u32 = WM_APP + 1;
 const WM_PROGRESS: u32 = WM_APP + 2;
 const IDC_LIST: i32 = 101;
@@ -70,6 +71,18 @@ struct App {
     progress_position: u32,
     progress_total: u32,
 }
+
+impl App {
+    /// Unscaled client height without the diagnostics.
+    fn base_height(&self) -> i32 {
+        if self.picker {
+            PICKER_HEIGHT
+        } else {
+            COMPACT_HEIGHT
+        }
+    }
+}
+
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 static BACKGROUND_BRUSH: OnceLock<usize> = OnceLock::new();
 static UI_FONT: AtomicUsize = AtomicUsize::new(0);
@@ -138,56 +151,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if old_font != 0 {
                 DeleteObject(old_font as _);
             }
-            let font = UI_FONT.load(Ordering::Relaxed) as _;
             {
                 let mut app = APP.get().unwrap().lock().unwrap();
                 app.status = "Waiting for Minecraft…".into();
                 app.progress_total = 1;
             }
+            // resize_window below places the controls and gives them their font.
             control(
                 hwnd,
                 "LISTBOX",
                 "",
-                WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
-                scale(hwnd, 18),
-                scale(hwnd, 65),
-                scale(hwnd, 398),
-                scale(hwnd, 96),
+                WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
                 IDC_LIST,
-                font,
             );
-            control(
-                hwnd,
-                "BUTTON",
-                "Run",
-                WS_CHILD | BS_DEFPUSHBUTTON as u32,
-                scale(hwnd, 332),
-                scale(hwnd, 170),
-                scale(hwnd, 84),
-                scale(hwnd, 26),
-                IDC_RUN,
-                font,
-            );
+            control(hwnd, "BUTTON", "Run", BS_DEFPUSHBUTTON as u32, IDC_RUN);
             control(
                 hwnd,
                 "EDIT",
                 "",
-                WS_CHILD
-                    | ES_MULTILINE as u32
-                    | ES_READONLY as u32
-                    | ES_AUTOVSCROLL as u32
-                    | WS_VSCROLL,
-                scale(hwnd, 14),
-                scale(hwnd, 76),
-                scale(hwnd, 402),
-                scale(hwnd, 124),
+                (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
                 IDC_DETAILS,
-                font,
             );
             let dark = wide("DarkMode_Explorer");
             SetWindowTheme(GetDlgItem(hwnd, IDC_DETAILS), dark.as_ptr(), null());
             resize_window(hwnd);
-            SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
+            SetTimer(hwnd, TIMER_DISCOVER, DISCOVER_INTERVAL_MS, None);
             discover_and_update(hwnd);
             0
         }
@@ -238,7 +226,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 let shown = app.details;
                 drop(app);
-                ShowWindow(GetDlgItem(hwnd, IDC_DETAILS), if shown { SW_SHOW } else { SW_HIDE });
+                ShowWindow(
+                    GetDlgItem(hwnd, IDC_DETAILS),
+                    if shown { SW_SHOW } else { SW_HIDE },
+                );
                 resize_window(hwnd);
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -263,7 +254,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut app = APP.get().unwrap().lock().unwrap();
             app.status = status.into();
             app.diagnostics = detail.clone();
-            app.progress_position = if succeeded { ARTIFACTS.len() as u32 + 2 } else { 0 };
+            app.progress_position = if succeeded {
+                ARTIFACTS.len() as u32 + 2
+            } else {
+                0
+            };
             app.progress_total = ARTIFACTS.len() as u32 + 2;
             let has_candidates = !app.candidates.is_empty();
             let close_requested = app.close_requested;
@@ -286,7 +281,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     ShowWindow(GetDlgItem(hwnd, IDC_RUN), SW_SHOW);
                     resize_window(hwnd);
                 }
-                SetTimer(hwnd, TIMER_DISCOVER, 1500, None);
+                SetTimer(hwnd, TIMER_DISCOVER, DISCOVER_INTERVAL_MS, None);
             }
             0
         }
@@ -382,36 +377,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn control(
-    hwnd: HWND,
-    class: &str,
-    text: &str,
-    style: u32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    id: i32,
-    font: Hgdiobj,
-) {
-    let c = wide(class);
-    let t = wide(text);
-    let ctl = CreateWindowExW(
+unsafe fn control(hwnd: HWND, class: &str, text: &str, style: u32, id: i32) {
+    let class = wide(class);
+    let text = wide(text);
+    CreateWindowExW(
         0,
-        c.as_ptr(),
-        t.as_ptr(),
-        style,
-        x,
-        y,
-        w,
-        h,
+        class.as_ptr(),
+        text.as_ptr(),
+        WS_CHILD | style,
+        0,
+        0,
+        0,
+        0,
         hwnd,
         id as _,
         GetModuleHandleW(null()),
         null(),
     );
-    SendMessageW(ctl, WM_SETFONT, font as _, 1);
 }
 unsafe fn set_text(hwnd: HWND, text: &str) {
     let w = wide(text);
@@ -423,12 +405,7 @@ unsafe fn set_diagnostics(hwnd: HWND, text: &str) {
 
 unsafe fn resize_window(hwnd: HWND) {
     let app = APP.get().unwrap().lock().unwrap();
-    let base = if app.picker {
-        PICKER_HEIGHT
-    } else {
-        COMPACT_HEIGHT
-    };
-    let client_height = base + if app.details { DETAILS_HEIGHT } else { 0 };
+    let client_height = app.base_height() + if app.details { DETAILS_HEIGHT } else { 0 };
     drop(app);
     let mut rect = RECT {
         left: 0,
@@ -456,41 +433,24 @@ unsafe fn resize_window(hwnd: HWND) {
 }
 
 unsafe fn layout_controls(hwnd: HWND) {
-    let app = APP.get().unwrap().lock().unwrap();
-    let base = if app.picker {
-        PICKER_HEIGHT
-    } else {
-        COMPACT_HEIGHT
-    };
-    drop(app);
+    let base = APP.get().unwrap().lock().unwrap().base_height();
     let font = UI_FONT.load(Ordering::Relaxed);
     for id in [IDC_LIST, IDC_RUN, IDC_DETAILS] {
         SendMessageW(GetDlgItem(hwnd, id), WM_SETFONT, font, 1);
     }
-    MoveWindow(
-        GetDlgItem(hwnd, IDC_LIST),
-        scale(hwnd, 18),
-        scale(hwnd, 65),
-        scale(hwnd, 398),
-        scale(hwnd, 96),
-        1,
-    );
-    MoveWindow(
-        GetDlgItem(hwnd, IDC_RUN),
-        scale(hwnd, 332),
-        scale(hwnd, 170),
-        scale(hwnd, 84),
-        scale(hwnd, 26),
-        1,
-    );
-    MoveWindow(
-        GetDlgItem(hwnd, IDC_DETAILS),
-        scale(hwnd, 14),
-        scale(hwnd, base + 8),
-        scale(hwnd, 402),
-        scale(hwnd, DETAILS_HEIGHT - 16),
-        1,
-    );
+    let place = |id, x, y, width, height| {
+        MoveWindow(
+            GetDlgItem(hwnd, id),
+            scale(hwnd, x),
+            scale(hwnd, y),
+            scale(hwnd, width),
+            scale(hwnd, height),
+            1,
+        );
+    };
+    place(IDC_LIST, 18, 65, 398, 96);
+    place(IDC_RUN, 332, 170, 84, 26);
+    place(IDC_DETAILS, 14, base + 8, 402, DETAILS_HEIGHT - 16);
 }
 
 unsafe fn replace_font(dpi: u32) -> usize {
@@ -651,8 +611,7 @@ where
     let mut entries = Vec::with_capacity(ARTIFACTS.len() + 1);
     entries.push(JAR);
     entries.extend_from_slice(ARTIFACTS);
-    let paths =
-        cache::install(Path::new(&local), &entries).map_err(|e| format!("Cache: {e}"))?;
+    let paths = cache::install(Path::new(&local), &entries).map_err(|e| format!("Cache: {e}"))?;
     report("Injecting mcREPL…".into(), 1, total);
     let jar = &paths[0];
     let state_dir = Path::new(&local)
@@ -731,8 +690,9 @@ where
                         });
                     match reverted {
                         Ok(_) => message.push_str(&format!("\nReverted {}", done.display())),
-                        Err(e) => message
-                            .push_str(&format!("\nCould not revert {}: {e}", done.display())),
+                        Err(e) => {
+                            message.push_str(&format!("\nCould not revert {}: {e}", done.display()))
+                        }
                     }
                 }
                 return Err(message);
@@ -765,7 +725,9 @@ fn prune_attach_state(dir: &Path) {
         let name = entry.file_name().to_string_lossy().into_owned();
         let mut parts = name.strip_prefix("attached-").unwrap_or("").splitn(3, '-');
         let pid = parts.next().and_then(|pid| pid.parse::<u32>().ok());
-        let creation = parts.next().and_then(|time| u64::from_str_radix(time, 16).ok());
+        let creation = parts
+            .next()
+            .and_then(|time| u64::from_str_radix(time, 16).ok());
         let (Some(pid), Some(creation)) = (pid, creation) else {
             continue;
         };
@@ -822,31 +784,30 @@ fn validate_identity(c: &Candidate) -> Result<(), String> {
 
 fn discover() -> Vec<Candidate> {
     let titles = window_titles();
-    let raw = all_processes();
-    let paths: HashMap<u32, PathBuf> = raw
+    let processes = all_processes();
+    let paths: HashMap<u32, &Path> = processes
         .iter()
-        .map(|p| (p.identity.pid, p.java.clone()))
+        .map(|(p, _)| (p.identity.pid, p.executable.as_path()))
         .collect();
     let mut out = Vec::new();
-    for p in raw {
-        if !same_user(p.identity.pid) {
+    for (process, parent_pid) in &processes {
+        let pid = process.identity.pid;
+        let executable = process.executable.to_string_lossy();
+        if !classify::is_java(&executable) || !same_user(pid) {
             continue;
         }
-        let parent = paths
-            .get(&p.parent_pid)
-            .map(|x| x.to_string_lossy().into_owned());
-        let title = titles.get(&p.identity.pid).cloned();
-        let executable = p.java.to_string_lossy();
-        let ev = Evidence {
-            command_line: p.command_line.as_deref(),
+        let command_line = command_line(pid);
+        let parent = paths.get(parent_pid).map(|path| path.to_string_lossy());
+        let evidence = Evidence {
+            command_line: command_line.as_deref(),
             executable: Some(&executable),
             parent_executable: parent.as_deref(),
-            window_title: title.as_deref(),
+            window_title: titles.get(&pid).map(String::as_str),
         };
-        if let Some(score) = classify::score(&ev) {
+        if let Some(score) = classify::score(&evidence) {
             out.push(Candidate {
-                identity: p.identity,
-                java: p.java,
+                identity: process.identity.clone(),
+                java: process.executable.clone(),
                 score,
             })
         }
@@ -855,75 +816,74 @@ fn discover() -> Vec<Candidate> {
     out
 }
 
-struct RawProcess {
-    identity: ProcessIdentity,
-    parent_pid: u32,
-    java: PathBuf,
-    command_line: Option<String>,
+/// Closes a process, token, or snapshot handle when it goes out of scope.
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
 }
-fn all_processes() -> Vec<RawProcess> {
+
+struct Process {
+    identity: ProcessIdentity,
+    executable: PathBuf,
+}
+
+/// Every process that can be queried, with its parent's PID.
+fn all_processes() -> Vec<(Process, u32)> {
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
             return vec![];
         }
-        let mut pe: PROCESSENTRY32W = zeroed();
-        pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let snapshot = Handle(snapshot);
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut out = vec![];
-        let mut ok = Process32FirstW(snap, &mut pe);
+        let mut ok = Process32FirstW(snapshot.0, &mut entry);
         while ok != 0 {
-            if let Some(mut p) = query_process(pe.th32ProcessID) {
-                p.parent_pid = pe.th32ParentProcessID;
-                out.push(p)
+            if let Some(process) = query_process(entry.th32ProcessID) {
+                out.push((process, entry.th32ParentProcessID))
             }
-            ok = Process32NextW(snap, &mut pe);
+            ok = Process32NextW(snapshot.0, &mut entry);
         }
-        CloseHandle(snap);
         out
     }
 }
-fn query_process(pid: u32) -> Option<RawProcess> {
+
+fn open_process(pid: u32) -> Option<Handle> {
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!handle.is_null()).then(|| Handle(handle))
+}
+
+fn query_process(pid: u32) -> Option<Process> {
+    let process = open_process(pid)?;
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        if QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut len) == 0 {
             return None;
         }
-        let mut buf = vec![0u16; 32768];
-        let mut len = buf.len() as u32;
-        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) == 0 {
-            CloseHandle(h);
+        let (mut created, mut exited, mut kernel, mut user) =
+            (zeroed::<FILETIME>(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
             return None;
         }
-        buf.truncate(len as usize);
-        let mut ct = zeroed();
-        let mut et = zeroed();
-        let mut kt = zeroed();
-        let mut ut = zeroed();
-        if GetProcessTimes(h, &mut ct, &mut et, &mut kt, &mut ut) == 0 {
-            CloseHandle(h);
-            return None;
-        }
-        let creation = ((ct.dwHighDateTime as u64) << 32) | ct.dwLowDateTime as u64;
-        let command_line = query_command_line(h);
-        CloseHandle(h);
-        Some(RawProcess {
+        Some(Process {
             identity: ProcessIdentity {
                 pid,
-                creation_time: creation,
+                creation_time: ((created.dwHighDateTime as u64) << 32)
+                    | created.dwLowDateTime as u64,
             },
-            parent_pid: 0,
-            java: PathBuf::from(OsString::from_wide(&buf)),
-            command_line,
+            executable: PathBuf::from(OsString::from_wide(&path[..len as usize])),
         })
     }
 }
 
-#[repr(C)]
-struct UnicodeString {
-    length: u16,
-    maximum_length: u16,
-    buffer: *mut u16,
-}
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQueryInformationProcess(
@@ -934,59 +894,87 @@ unsafe extern "system" {
         returned: *mut u32,
     ) -> i32;
 }
-unsafe fn query_command_line(h: HANDLE) -> Option<String> {
-    let mut needed = 0;
-    NtQueryInformationProcess(h, 60, null_mut(), 0, &mut needed);
-    if needed == 0 {
-        return None;
+
+/// A zeroed buffer of at least `bytes` bytes, aligned for the pointer-bearing structures that
+/// Windows writes at its start.
+fn aligned_buffer(bytes: u32) -> Vec<u64> {
+    vec![0; (bytes as usize).div_ceil(size_of::<u64>())]
+}
+
+fn command_line(pid: u32) -> Option<String> {
+    let process = open_process(pid)?;
+    unsafe {
+        let mut needed = 0;
+        NtQueryInformationProcess(
+            process.0,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            null_mut(),
+            0,
+            &mut needed,
+        );
+        if (needed as usize) < size_of::<UNICODE_STRING>() {
+            return None;
+        }
+        let mut buffer = aligned_buffer(needed);
+        if NtQueryInformationProcess(
+            process.0,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buffer.as_mut_ptr() as _,
+            needed,
+            &mut needed,
+        ) < 0
+        {
+            return None;
+        }
+        let text = &*(buffer.as_ptr() as *const UNICODE_STRING);
+        if text.Buffer.is_null() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+            text.Buffer,
+            (text.Length / 2) as usize,
+        )))
     }
-    let mut b = vec![0u8; needed as usize];
-    if NtQueryInformationProcess(h, 60, b.as_mut_ptr() as _, needed, &mut needed) < 0 {
-        return None;
-    }
-    let u = &*(b.as_ptr() as *const UnicodeString);
-    if u.buffer.is_null() {
-        return None;
-    }
-    Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-        u.buffer,
-        (u.length / 2) as usize,
-    )))
 }
 
 fn same_user(pid: u32) -> bool {
+    let Some(process) = open_process(pid) else {
+        return false;
+    };
     unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if p.is_null() {
-            return false;
-        }
-        let current = GetCurrentProcess();
-        let result = token_user(p)
-            .zip(token_user(current))
-            .is_some_and(|(a, b)| EqualSid(a.as_ptr() as _, b.as_ptr() as _) != 0);
-        CloseHandle(p);
-        result
+        token_user(process.0)
+            .zip(token_user(GetCurrentProcess()))
+            .is_some_and(|(a, b)| user_sids_equal(&a, &b))
     }
 }
-unsafe fn token_user(process: HANDLE) -> Option<Vec<u8>> {
+
+/// The process's `TOKEN_USER`, followed by the SID it points to.
+unsafe fn token_user(process: HANDLE) -> Option<Vec<u64>> {
     let mut token = null_mut();
     if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
         return None;
     }
-    let mut n = 0;
-    GetTokenInformation(token, TokenUser, null_mut(), 0, &mut n);
-    let mut b = vec![0u8; n as usize];
-    let ok = GetTokenInformation(token, TokenUser, b.as_mut_ptr() as _, n, &mut n);
-    if ok == 0 {
-        CloseHandle(token);
+    let token = Handle(token);
+    let mut needed = 0;
+    GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed);
+    if (needed as usize) < size_of::<TOKEN_USER>() {
         return None;
     }
-    let tu = &*(b.as_ptr() as *const TOKEN_USER);
-    let sid_len = GetLengthSid(tu.User.Sid) as usize;
-    let mut sid = vec![0u8; sid_len];
-    CopySid(sid_len as u32, sid.as_mut_ptr() as _, tu.User.Sid);
-    CloseHandle(token);
-    Some(sid)
+    let mut user = aligned_buffer(needed);
+    let ok = GetTokenInformation(
+        token.0,
+        TokenUser,
+        user.as_mut_ptr() as _,
+        needed,
+        &mut needed,
+    );
+    (ok != 0).then_some(user)
+}
+
+/// Compares two buffers that [`token_user`] returned.
+unsafe fn user_sids_equal(a: &[u64], b: &[u64]) -> bool {
+    let sid = |user: &[u64]| (*(user.as_ptr() as *const TOKEN_USER)).User.Sid;
+    EqualSid(sid(a), sid(b)) != 0
 }
 
 fn window_titles() -> HashMap<u32, String> {
@@ -1045,4 +1033,38 @@ type Hgdiobj = *mut c_void;
 type Hmodule = *mut c_void;
 const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
     red | (green << 8) | (blue << 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_identity_of_a_process() {
+        let pid = std::process::id();
+        let process = query_process(pid).unwrap();
+        assert_eq!(process.identity.pid, pid);
+        assert_ne!(process.identity.creation_time, 0);
+        let own = std::env::current_exe().unwrap();
+        assert_eq!(process.executable.file_name(), own.file_name());
+        assert!(same_user(pid));
+        assert!(all_processes()
+            .iter()
+            .any(|(found, _)| found.identity == process.identity));
+    }
+
+    #[test]
+    fn reads_the_command_line_of_a_process() {
+        let own = std::env::current_exe().unwrap();
+        let name = own.file_stem().unwrap().to_string_lossy().into_owned();
+        assert!(command_line(std::process::id()).unwrap().contains(&name));
+    }
+
+    #[test]
+    fn a_missing_process_has_no_identity() {
+        // The idle process, PID 0, can never be opened.
+        assert!(query_process(0).is_none());
+        assert!(command_line(0).is_none());
+        assert!(!same_user(0));
+    }
 }

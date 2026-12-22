@@ -6,16 +6,17 @@ pub struct Evidence<'a> {
     pub window_title: Option<&'a str>,
 }
 
+/// Only the Java launchers can be a game, so nothing else needs its command line read.
+pub fn is_java(executable: &str) -> bool {
+    let name = executable.rsplit('\\').next().unwrap_or(executable);
+    name.eq_ignore_ascii_case("java.exe") || name.eq_ignore_ascii_case("javaw.exe")
+}
+
 pub fn score(e: &Evidence<'_>) -> Option<i32> {
     let cmd = e.command_line.unwrap_or("").to_ascii_lowercase();
-    let exe = e.executable.unwrap_or("").to_ascii_lowercase();
     let parent = e.parent_executable.unwrap_or("").to_ascii_lowercase();
     let title = e.window_title.unwrap_or("").to_ascii_lowercase();
-    let java = exe.ends_with("\\java.exe")
-        || exe.ends_with("\\javaw.exe")
-        || exe == "java.exe"
-        || exe == "javaw.exe";
-    if !java {
+    if !e.executable.is_some_and(is_java) {
         return None;
     }
     if cmd.contains("org.gradle.launcher.daemon")
@@ -35,9 +36,7 @@ pub fn score(e: &Evidence<'_>) -> Option<i32> {
     {
         s += 90;
     }
-    if cmd.contains("--gameDir".to_ascii_lowercase().as_str())
-        || cmd.contains("--version") && cmd.contains("--assetindex")
-    {
+    if cmd.contains("--gamedir") || cmd.contains("--version") && cmd.contains("--assetindex") {
         s += 35;
     }
     if cmd.contains("forge")
@@ -99,6 +98,26 @@ mod tests {
                 ..Default::default()
             }),
             None
+        );
+    }
+    #[test]
+    fn java_launchers_are_recognized_by_file_name() {
+        for java in [r"C:\jre\bin\javaw.exe", r"D:\JDK\JAVA.EXE", "java.exe"] {
+            assert!(is_java(java), "{java}");
+        }
+        for other in [r"C:\java.exe\notepad.exe", r"C:\bin\notjava.exe", ""] {
+            assert!(!is_java(other), "{other}");
+        }
+    }
+    #[test]
+    fn game_directory_argument_counts_as_evidence() {
+        assert_eq!(
+            score(&Evidence {
+                executable: Some("javaw.exe"),
+                command_line: Some("javaw com.example.Launch --gameDir x"),
+                ..Default::default()
+            }),
+            Some(35)
         );
     }
     #[test]
