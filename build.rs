@@ -98,7 +98,10 @@ fn windows_resources(root: &Path, out: &Path, product: &str) {
         .split(['.', '-', '+'])
         .map(|part| part.parse::<u16>().unwrap_or(0));
     let numeric = [0; 4].map(|_| parts.next().unwrap_or(0));
-    let numeric = format!("{},{},{},{}", numeric[0], numeric[1], numeric[2], numeric[3]);
+    let numeric = format!(
+        "{},{},{},{}",
+        numeric[0], numeric[1], numeric[2], numeric[3]
+    );
     let mut rc = String::from("#pragma code_page(65001)\n");
     rc.push_str(&format!("1 ICON \"{}\"\n", escape(&icon.to_string_lossy())));
     let manifest_path = out.join("app.manifest");
@@ -175,7 +178,11 @@ fn resource_compiler() -> PathBuf {
     versions.sort_by_key(|dir| {
         dir.file_name()
             .and_then(|name| name.to_str())
-            .map(|name| name.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())
+            .map(|name| {
+                name.split('.')
+                    .map(|n| n.parse::<u32>().unwrap_or(0))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
     });
     versions

@@ -1,0 +1,28 @@
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The build embeds whatever is in inputs/. The tests only check that it is extracted
+      # unchanged, so placeholders are enough.
+      - name: Create placeholder inputs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory inputs | Out-Null
+          Set-Content inputs/mcrepl.jar "placeholder jar"
+          Set-Content inputs/example.mcrepl "placeholder bundle"
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: ./scripts/build-release.ps1 --locked
+        shell: pwsh
